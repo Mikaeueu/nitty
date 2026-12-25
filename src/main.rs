@@ -2,40 +2,50 @@
 
 mod app;
 mod bench;
+mod block;
+mod downloads;
 mod engine;
 mod firefox;
 mod input;
+mod nss;
 mod screen;
 mod store;
 mod term;
 mod ui;
 mod url;
+mod vault;
 
 use app::App;
+use block::Blocker;
 use engine::{Engine, Shared};
 use input::Parser;
 use screen::Screen;
 use std::{
     fs,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     os::{fd::AsRawFd, unix::fs::PermissionsExt},
     path::PathBuf,
+    process::Command,
     time::{Duration, Instant},
 };
 use store::Store;
 use term::{Term, WAKE_CLOSED, WAKE_REDRAW};
+use vault::Vault;
+use zeroize::Zeroizing;
 
 const HELP: &str = "\
 nitty — navegador web dentro do kitty
 
 uso: nitty [endereço ou busca]
      nitty --importar-firefox [PERFIL]   traz favoritos, histórico e cookies
+     nitty --importar-senhas [PERFIL]    traz as senhas do Firefox para o cofre
      nitty --bench SEGUNDOS [endereço]   mede FPS, latência, CPU e memória
 
 teclas: f mostra os links · o abre endereço · t nova aba · ? lista todas
         Ctrl+Q sai
 
 variáveis: NITTY_PROFILE  pasta do perfil
+           NITTY_DOWNLOADS  pasta dos arquivos baixados
            NITTY_FPS      limite de quadros (padrão 60)
            NITTY_FLAGS    opções extras do Chromium, separadas por espaço";
 
@@ -63,9 +73,15 @@ fn main() {
         }
         args.drain(..2);
     }
-    let import = args.first().is_some_and(|a| a == "--importar-firefox");
-    if import {
-        match import_firefox(engine, args.get(1).map(PathBuf::from)) {
+    let profile = args.get(1).map(PathBuf::from);
+    let command = args.first().map_or("", String::as_str);
+    if command == "--importar-firefox" || command == "--importar-senhas" {
+        let result = if command == "--importar-senhas" {
+            import_passwords(profile)
+        } else {
+            import_firefox(engine, profile)
+        };
+        match result {
             Ok(summary) => println!("{summary}"),
             Err(e) => {
                 println!("nitty: {e}");
@@ -125,9 +141,11 @@ fn run(
         .unwrap_or(60);
     let size = term.size()?;
     let screen = Screen::new(term.writer()?, seconds.is_some());
-    let shared = Shared::new(size.page(), screen, fps);
+    let blocker = Blocker::new(store.ads_allowed()?);
+    blocker.start(data.join("listas"));
+    let shared = Shared::new(size.page(), screen, fps, blocker, download_dir()?);
     shared.open(&url::to_url(target), false)?;
-    let mut app = App::new(shared.clone(), size, store);
+    let mut app = App::new(shared.clone(), size, store, Vault::new(data.join("cofre")));
     let report = event_loop(&mut term, &mut app, seconds)?;
     shared.screen.lock().unwrap().cleanup();
     term::restore();
@@ -144,8 +162,10 @@ struct Redirected {
 
 impl Redirected {
     fn new() -> io::Result<Self> {
-        let log = dir("XDG_STATE_HOME", ".local/state")?.join("nitty.log");
-        let file = fs::File::create(&log)?;
+        let dir = dir("XDG_STATE_HOME", ".local/state")?;
+        // Separado: o Chromium recria o arquivo dele ao iniciar.
+        let log = dir.join("chromium.log");
+        let file = fs::File::create(dir.join("nitty.log"))?;
         let saved_out = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3) };
         unsafe {
             libc::dup2(file.as_raw_fd(), 1);
@@ -180,14 +200,88 @@ fn data_dirs() -> io::Result<(PathBuf, PathBuf)> {
     Ok((data, chromium))
 }
 
+fn download_dir() -> io::Result<PathBuf> {
+    let configured = std::env::var_os("NITTY_DOWNLOADS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let out = Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok()?;
+            Some(PathBuf::from(String::from_utf8(out.stdout).ok()?.trim()))
+        })
+        .filter(|p| p.is_absolute());
+    let dir = match configured {
+        Some(dir) => dir,
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads"),
+    };
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Pergunta uma senha no terminal, sem mostrá-la.
+fn ask_secret(question: &str) -> io::Result<String> {
+    let mut tty = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")?;
+    write!(tty, "{question}: ")?;
+    let fd = tty.as_raw_fd();
+    let mut old: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut hidden = old;
+    hidden.c_lflag &= !libc::ECHO;
+    unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &hidden) };
+    let mut line = String::new();
+    let read = io::BufRead::read_line(&mut io::BufReader::new(&tty), &mut line);
+    unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &old) };
+    writeln!(tty)?;
+    read?;
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(line)
+}
+
+fn firefox_profile(given: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME não definido")?);
+    given
+        .or_else(|| firefox::find_profile(&home))
+        .ok_or_else(|| "nenhum perfil do Firefox encontrado".into())
+}
+
+fn import_passwords(profile: Option<PathBuf>) -> Result<String, Box<dyn std::error::Error>> {
+    let source = firefox_profile(profile)?;
+    let ask = || ask_secret("Senha principal do Firefox");
+    let (logins, skipped) = firefox::read_logins(&source, ask)?;
+    let (data, _) = data_dirs()?;
+    let mut vault = Vault::new(data.join("cofre"));
+    if vault.exists() {
+        vault.unlock(&Zeroizing::new(ask_secret(
+            "Senha mestra do cofre do Nitty",
+        )?))?;
+    } else {
+        println!(
+            "Crie a senha mestra do cofre do Nitty, com {} caracteres ou mais.\n\
+             Ela não pode ser recuperada: sem ela, as senhas do cofre se perdem.",
+            vault::MIN_MASTER
+        );
+        let master = Zeroizing::new(ask_secret("Senha mestra")?);
+        if *master != *Zeroizing::new(ask_secret("Repita a senha mestra")?) {
+            return Err("as senhas não são iguais; nada foi importado".into());
+        }
+        vault.create(&master)?;
+    }
+    let total = logins.len();
+    let changed = vault.put(logins)?;
+    Ok(format!(
+        "{changed} de {total} senhas importadas ou atualizadas no cofre.\n\
+         {skipped} ignoradas (sites sem https ou autenticação HTTP)."
+    ))
+}
+
 fn import_firefox(
     mut engine: Engine,
     profile: Option<PathBuf>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME não definido")?);
-    let source = profile
-        .or_else(|| firefox::find_profile(&home))
-        .ok_or("nenhum perfil do Firefox encontrado")?;
+    let source = firefox_profile(profile)?;
     let found = firefox::read(&source)?;
     let out = Redirected::new()?;
     let (data, chromium) = data_dirs()?;

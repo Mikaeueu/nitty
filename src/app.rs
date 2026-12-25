@@ -4,20 +4,24 @@
 //! - barra de endereço ou dicas abertas: letras vão para elas.
 
 use crate::{
+    block,
+    downloads::State,
     engine::{self, Mouse, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
     store::{Entry, Store},
     term::{BAR_ROWS, Size},
     ui,
     url::{HOME, to_url},
+    vault::{Login, Vault, secure_origin},
 };
-use cef::{ImplBrowser, ImplBrowserHost, MouseEvent, Range};
+use cef::{ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, MouseEvent, Range};
 use std::{
     collections::HashSet,
     io,
     sync::Arc,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 const SUGGESTIONS: usize = 10;
 
@@ -39,9 +43,28 @@ mod vk {
     }
 }
 
+/// O que fazer com o cofre depois de aberto.
+pub enum After {
+    Fill,
+    Save(Login),
+}
+
+/// Para que serve a linha de digitação.
+#[derive(Default)]
+pub enum Kind {
+    #[default]
+    Address,
+    Unlock(After),
+    Create(After),
+    Confirm(Zeroizing<String>, After),
+    /// Escolher entre várias contas do mesmo site.
+    Account(Vec<Login>),
+}
+
 #[derive(Default)]
 pub struct Edit {
-    pub text: Vec<char>,
+    pub kind: Kind,
+    pub text: Zeroizing<Vec<char>>,
     pub cursor: usize,
     pub new_tab: bool,
     pub suggestions: Vec<Entry>,
@@ -49,6 +72,24 @@ pub struct Edit {
 }
 
 impl Edit {
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            Kind::Address if self.new_tab => " nova aba: ",
+            Kind::Address => " abrir: ",
+            Kind::Unlock(_) => " senha mestra: ",
+            Kind::Create(_) => " crie uma senha mestra (8 ou mais): ",
+            Kind::Confirm(..) => " repita a senha mestra: ",
+            Kind::Account(_) => " qual conta? (setas e Enter) ",
+        }
+    }
+
+    pub fn is_secret(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Unlock(_) | Kind::Create(_) | Kind::Confirm(..)
+        )
+    }
+
     fn insert(&mut self, text: &str) {
         for c in text.chars().filter(|c| !c.is_control()) {
             self.text.insert(self.cursor, c);
@@ -129,12 +170,16 @@ pub struct App {
     held: HashSet<i32>,
     notice: Option<(Instant, String)>,
     bookmark: (String, bool),
+    vault: Vault,
+    show_downloads: bool,
+    /// Já avisou que sair interrompe downloads.
+    quit_warned: Option<Instant>,
     drawn: (String, String),
     fps: (Instant, u64, u64),
 }
 
 impl App {
-    pub fn new(shared: Arc<Shared>, size: Size, store: Store) -> Self {
+    pub fn new(shared: Arc<Shared>, size: Size, store: Store, vault: Vault) -> Self {
         Self {
             shared,
             size,
@@ -149,6 +194,9 @@ impl App {
             held: HashSet::new(),
             notice: None,
             bookmark: Default::default(),
+            vault,
+            show_downloads: false,
+            quit_warned: None,
             drawn: Default::default(),
             fps: (Instant::now(), 0, 0),
         }
@@ -179,6 +227,25 @@ impl App {
                         eprintln!("histórico: {e}");
                     }
                 }
+                Request::Notice(text) => self.notify(text),
+                Request::LoginRead { tab, login } => {
+                    let page = self.shared.page();
+                    match (secure_origin(&page.url), login) {
+                        (Some(origin), Some((user, password))) if tab == self.shared.active() => {
+                            self.with_vault(After::Save(Login {
+                                origin,
+                                user,
+                                password,
+                            }));
+                        }
+                        _ => self.notify("nenhuma senha digitada nesta página"),
+                    }
+                }
+                Request::LoginFilled(fields) => match fields {
+                    Some((_, true)) => self.notify("login preenchido"),
+                    Some((true, false)) => self.notify("usuário preenchido"),
+                    _ => self.notify("não encontrei um formulário de login visível"),
+                },
                 Request::Hints { tab, targets } => {
                     if let Some(new_tab) = self.waiting_hints.take()
                         && tab == self.shared.active()
@@ -191,6 +258,165 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn save_login(&mut self) {
+        match secure_origin(&self.shared.page().url) {
+            Some(origin) => self.shared.read_login(&origin),
+            None => self.notify("senhas só em sites https"),
+        }
+    }
+
+    /// Abre (ou cria) o cofre, pedindo a senha mestra se preciso, e segue.
+    fn with_vault(&mut self, after: After) {
+        if self.vault.is_open() {
+            self.vault_ready(after);
+            return;
+        }
+        let kind = match after {
+            after if self.vault.exists() => Kind::Unlock(after),
+            After::Fill => {
+                self.notify("cofre vazio: salve um login com P ou use --importar-senhas");
+                return;
+            }
+            after => Kind::Create(after),
+        };
+        self.edit = Some(Edit {
+            kind,
+            ..Default::default()
+        });
+    }
+
+    fn vault_ready(&mut self, after: After) {
+        match after {
+            After::Save(login) => {
+                let text = format!("{} em {}", login.user, login.origin);
+                match self.vault.put(vec![login]) {
+                    Ok(0) => self.notify(format!("já estava no cofre: {text}")),
+                    Ok(_) => self.notify(format!("senha salva: {text}")),
+                    Err(e) => self.notify(e),
+                }
+            }
+            After::Fill => {
+                let Some(origin) = secure_origin(&self.shared.page().url) else {
+                    self.notify("senhas só em sites https");
+                    return;
+                };
+                let mut logins = match self.vault.find(&origin) {
+                    Ok(logins) => logins,
+                    Err(e) => return self.notify(e),
+                };
+                match logins.len() {
+                    0 => self.notify(format!("nenhuma senha salva para {origin}")),
+                    1 => self.shared.fill_login(&logins.remove(0)),
+                    _ => {
+                        self.edit = Some(Edit {
+                            suggestions: logins
+                                .iter()
+                                .map(|l| Entry {
+                                    url: l.origin.clone(),
+                                    title: l.user.clone(),
+                                    bookmark: false,
+                                })
+                                .collect(),
+                            picked: Some(0),
+                            kind: Kind::Account(logins),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Enter ou clique numa linha de digitação.
+    fn submit(&mut self, mut edit: Edit) {
+        let text = Zeroizing::new(edit.value());
+        match std::mem::take(&mut edit.kind) {
+            Kind::Address => {
+                let url = match edit.picked {
+                    Some(i) => edit.suggestions[i].url.clone(),
+                    None => to_url(&text),
+                };
+                self.go(&url, edit.new_tab);
+            }
+            Kind::Account(logins) => {
+                if let Some(login) = edit.picked.and_then(|i| logins.get(i)) {
+                    self.shared.fill_login(login);
+                }
+            }
+            Kind::Unlock(after) => match self.vault.unlock(&text) {
+                Ok(()) => self.vault_ready(after),
+                Err(e) => self.notify(e),
+            },
+            Kind::Create(after) if text.chars().count() < crate::vault::MIN_MASTER => {
+                self.notify("a senha mestra precisa de 8 caracteres ou mais");
+                drop(after);
+            }
+            Kind::Create(after) => {
+                self.edit = Some(Edit {
+                    kind: Kind::Confirm(text, after),
+                    ..Default::default()
+                });
+            }
+            Kind::Confirm(first, after) => {
+                if *first != *text {
+                    self.notify("as senhas mestras não são iguais; nada foi salvo");
+                    return;
+                }
+                match self.vault.create(&text) {
+                    Ok(()) => self.vault_ready(after),
+                    Err(e) => self.notify(e),
+                }
+            }
+        }
+    }
+
+    fn toggle_ads(&mut self) {
+        let url = self.shared.page().url;
+        let host = block::host(&url).to_owned();
+        if host.is_empty() {
+            return;
+        }
+        let allow = !self.shared.blocker.is_allowed(&url);
+        self.shared.blocker.set_allowed(&url, allow);
+        if let Err(e) = self.store.set_ads_allowed(&host, allow) {
+            eprintln!("bloqueio: {e}");
+        }
+        self.notify(if allow {
+            format!("bloqueio desligado em {host}")
+        } else {
+            format!("bloqueio ligado em {host}")
+        });
+        // Sem cache: o que já foi baixado não passaria pelo bloqueio.
+        self.browser(|b| b.reload_ignore_cache());
+    }
+
+    /// Com downloads em andamento, sair exige repetir o comando.
+    fn confirm_quit(&mut self) -> bool {
+        let running = {
+            let list = self.shared.downloads.lock().unwrap();
+            list.iter().any(|d| d.state == State::Running)
+        };
+        let warned = self
+            .quit_warned
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        if running && !warned {
+            self.quit_warned = Some(Instant::now());
+            self.notify("download em andamento; Ctrl+Q de novo sai");
+            return false;
+        }
+        true
+    }
+
+    fn cancel_download(&self, index: usize) {
+        let control = {
+            let list = self.shared.downloads.lock().unwrap();
+            list.iter().rev().nth(index).and_then(|d| d.control.clone())
+        };
+        if let Some(control) = control {
+            control.cancel();
         }
     }
 
@@ -256,6 +482,7 @@ impl App {
         if !motion && !up {
             self.hints = None;
             self.help = false;
+            self.show_downloads = false;
         }
         if row < BAR_ROWS && !motion && !up {
             self.click_bar(button, row, x.max(0) as u32 / self.size.cell_w);
@@ -263,12 +490,12 @@ impl App {
         }
         if !motion && !up && self.edit.is_some() {
             let row = (row - BAR_ROWS) as usize;
-            let picked = self.edit.take().and_then(|mut e| {
-                (button == 0 && row < e.suggestions.len())
-                    .then(|| (e.suggestions.swap_remove(row).url, e.new_tab))
-            });
-            if let Some((url, new_tab)) = picked {
-                self.go(&url, new_tab);
+            if let Some(mut edit) = self.edit.take()
+                && button == 0
+                && row < edit.suggestions.len()
+            {
+                edit.picked = Some(row);
+                self.submit(edit);
             }
             return;
         }
@@ -318,8 +545,9 @@ impl App {
         const L: i32 = vk::key(b'L');
         const T: i32 = vk::key(b'T');
         const W: i32 = vk::key(b'W');
+        const P: i32 = vk::key(b'P');
         if (key, mods) == (Q, CTRL) {
-            return true;
+            return kind == KeyKind::Press && self.confirm_quit();
         }
         if self.edit.is_some() {
             self.edit_key(key, mods, text);
@@ -329,6 +557,8 @@ impl App {
             (L, CTRL) => self.edit_address(false, true),
             (T, CTRL) => self.edit_address(true, false),
             (W, CTRL) => self.shared.close(self.shared.active()),
+            (P, CTRL) => self.with_vault(After::Fill),
+            (P, ALT) => self.save_login(),
             (vk::TAB, CTRL) => self.move_tab(1),
             (vk::LEFT, ALT) => self.browser(|b| b.go_back()),
             (vk::RIGHT, ALT) => self.browser(|b| b.go_forward()),
@@ -339,6 +569,14 @@ impl App {
                 }
             }
             _ if (key, mods) == (vk::TAB, CTRL | SHIFT) => self.move_tab(-1),
+            _ if self.show_downloads && !text.is_empty()
+                || self.show_downloads && key == vk::ESC =>
+            {
+                match text.parse::<usize>() {
+                    Ok(n) if n > 0 => self.cancel_download(n - 1),
+                    _ => self.show_downloads = false,
+                }
+            }
             _ if self.hints.is_some() => self.hint_key(key, text),
             _ if self.passthrough => {
                 if key == vk::ESC {
@@ -411,6 +649,10 @@ impl App {
             "L" => self.browser(|b| b.go_forward()),
             "r" => self.browser(|b| b.reload()),
             "b" => self.toggle_bookmark(),
+            "p" => self.with_vault(After::Fill),
+            "P" => self.save_login(),
+            "a" => self.toggle_ads(),
+            "D" => self.show_downloads = true,
             "i" => self.passthrough = true,
             "?" => self.help = !help,
             _ => return false,
@@ -495,7 +737,9 @@ impl App {
     }
 
     fn suggest(&mut self) {
-        if let Some(edit) = &mut self.edit {
+        if let Some(edit) = &mut self.edit
+            && matches!(edit.kind, Kind::Address)
+        {
             edit.picked = None;
             edit.suggestions = self
                 .store
@@ -514,11 +758,7 @@ impl App {
             }
             (vk::ENTER, _) => {
                 let edit = self.edit.take().unwrap();
-                let url = match edit.picked {
-                    Some(i) => edit.suggestions[i].url.clone(),
-                    None => to_url(&edit.value()),
-                };
-                self.go(&url, edit.new_tab);
+                self.submit(edit);
                 return;
             }
             (vk::DOWN, _) | (vk::TAB, 0) if count > 0 => {
@@ -584,7 +824,7 @@ impl App {
         if self
             .notice
             .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(2))
+            .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(4))
         {
             self.notice = None;
         }
@@ -597,6 +837,20 @@ impl App {
                     (t.id, name.map_or(HOME, |s| s).to_owned())
                 })
                 .collect()
+        };
+        let (download, panel) = {
+            let list = self.shared.downloads.lock().unwrap();
+            let running = list.iter().rfind(|d| d.state == State::Running);
+            let panel = self.show_downloads.then(|| {
+                let lines = list.iter().rev().take(9).enumerate();
+                lines
+                    .map(|(i, d)| (format!("{} {}", i + 1, d.name()), d.progress()))
+                    .collect::<Vec<_>>()
+            });
+            (
+                running.map(|d| format!("↓ {} {}", d.name(), d.progress())),
+                panel,
+            )
         };
         let mut screen = self.shared.screen.lock().unwrap();
         if self.fps.0.elapsed() >= Duration::from_secs(1) {
@@ -624,6 +878,9 @@ impl App {
             edit: self.edit.as_ref(),
             hints: self.hints.as_ref(),
             help: self.help,
+            download: download.as_deref(),
+            downloads: panel.as_deref(),
+            ads_allowed: self.shared.blocker.is_allowed(&page.url),
         };
         let bars = ui::bars(&view);
         let overlay = ui::overlay(&view);

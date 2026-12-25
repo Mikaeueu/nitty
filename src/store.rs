@@ -29,7 +29,9 @@ impl Store {
                  visits INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS bookmarks(
                  url TEXT PRIMARY KEY, title TEXT NOT NULL,
-                 folder TEXT NOT NULL DEFAULT '') WITHOUT ROWID;",
+                 folder TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS ads_allowed(
+                 host TEXT PRIMARY KEY) WITHOUT ROWID;",
         )?;
         Ok(Self { db })
     }
@@ -93,6 +95,23 @@ impl Store {
             [url, title],
         )?;
         Ok(true)
+    }
+
+    /// Sites em que o bloqueio de anúncios está desligado.
+    pub fn ads_allowed(&self) -> Result<Vec<String>> {
+        self.db
+            .prepare("SELECT host FROM ads_allowed")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+
+    pub fn set_ads_allowed(&self, host: &str, allow: bool) -> Result<()> {
+        let sql = if allow {
+            "INSERT OR IGNORE INTO ads_allowed VALUES(?1)"
+        } else {
+            "DELETE FROM ads_allowed WHERE host = ?1"
+        };
+        self.db.execute(sql, [host]).map(|_| ())
     }
 
     /// Todas as palavras precisam aparecer no título ou no endereço.

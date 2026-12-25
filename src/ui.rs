@@ -28,6 +28,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("H L", "voltar / avançar"),
     ("r", "recarregar"),
     ("b", "favoritar ou desfavoritar"),
+    ("p / P", "preencher login / salvar o login digitado"),
+    ("Ctrl+P Alt+P", "o mesmo, com o cursor em um campo"),
+    ("D", "downloads"),
+    ("a", "ligar ou desligar o bloqueio de anúncios no site"),
     ("i", "enviar todas as teclas à página (Esc sai)"),
     ("Esc", "sair do campo de texto"),
     ("Ctrl+L Ctrl+T Ctrl+W", "endereço, nova aba, fechar aba"),
@@ -46,6 +50,11 @@ pub struct View<'a> {
     pub edit: Option<&'a Edit>,
     pub hints: Option<&'a Hints>,
     pub help: bool,
+    /// Download em andamento.
+    pub download: Option<&'a str>,
+    /// Painel de downloads aberto: (nome, situação).
+    pub downloads: Option<&'a [(String, String)]>,
+    pub ads_allowed: bool,
 }
 
 /// Colunas ocupadas por cada aba: (id, início, fim).
@@ -82,7 +91,17 @@ pub fn bars(v: &View) -> String {
             _ => "●",
         };
         let text = v.notice.or(v.page.error.as_deref()).unwrap_or(&v.page.url);
-        let right = fit_right(&format!("{}  {:>3} fps ", v.mode, v.fps), cols / 2);
+        let mut right = String::new();
+        if let Some(download) = v.download.filter(|_| v.notice.is_none()) {
+            right.push_str(&format!("{download}  "));
+        }
+        if v.ads_allowed {
+            right.push_str("anúncios liberados  ");
+        } else if v.page.blocked > 0 {
+            right.push_str(&format!("{} bloqueados  ", v.page.blocked));
+        }
+        right.push_str(&format!("{}  {:>3} fps ", v.mode, v.fps));
+        let right = fit_right(&right, cols * 2 / 3);
         let left = cols - width(&right);
         out.push_str(&fit(&format!(" {icon} {text}"), left));
         out.push_str(&right);
@@ -92,11 +111,12 @@ pub fn bars(v: &View) -> String {
 }
 
 fn edit_line(edit: &Edit, cols: usize) -> String {
-    let label = if edit.new_tab {
-        " nova aba: "
-    } else {
-        " abrir: "
-    };
+    let label = edit.label();
+    if edit.is_secret() {
+        let dots = "•".repeat(edit.text.len().min(cols.saturating_sub(width(label) + 1)));
+        let rest = cols.saturating_sub(width(label) + width(&dots) + 1);
+        return format!("{label}{dots}{CURSOR} {BAR}{}", " ".repeat(rest));
+    }
     let room = cols.saturating_sub(width(label) + 1);
     // Em textos longos, mostra o trecho que termina no cursor.
     let mut start = edit.cursor;
@@ -148,6 +168,22 @@ pub fn overlay(v: &View) -> String {
                 row + BAR_ROWS + 1,
                 col + 1,
                 label.to_uppercase()
+            ));
+        }
+    } else if let Some(list) = v.downloads {
+        let empty = [("nenhum download nesta sessão".to_owned(), String::new())];
+        let list = if list.is_empty() { &empty } else { list };
+        let title = (
+            "Downloads".to_owned(),
+            "número cancela, Esc fecha".to_owned(),
+        );
+        for (i, (name, state)) in std::iter::once(&title).chain(list).take(rows).enumerate() {
+            let half = cols / 2;
+            out.push_str(&format!(
+                "\x1b[{};1H{PANEL} {} {}{RESET}",
+                i + 1 + BAR_ROWS as usize,
+                fit(name, half.saturating_sub(2)),
+                fit(state, cols - half),
             ));
         }
     } else if v.help {
@@ -217,12 +253,19 @@ mod tests {
         let text: Vec<char> = "endereço muito longo ".repeat(9).chars().collect();
         for cursor in [0, 5, text.len()] {
             let edit = Edit {
-                text: text.clone(),
+                text: text.clone().into(),
                 cursor,
                 ..Default::default()
             };
             let line = edit_line(&edit, 40).replace(CURSOR, "").replace(BAR, "");
             assert_eq!(width(&line), 40);
         }
+        let secret = Edit {
+            kind: crate::app::Kind::Unlock(crate::app::After::Fill),
+            text: text.into(),
+            ..Default::default()
+        };
+        let line = edit_line(&secret, 40).replace(CURSOR, "").replace(BAR, "");
+        assert!(width(&line) == 40 && !line.contains("longo"));
     }
 }

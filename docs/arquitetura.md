@@ -56,3 +56,37 @@ do sistema, que o pacman mantém atualizado.
 - Cookies de contêineres ou particionados são ignorados, pois não há equivalente.
 - Cookies de sessão ficam só na memória do Firefox e não são importados.
 - Senhas não são importadas ainda: falta um cofre para guardá-las.
+
+## Downloads
+
+O nome sugerido pelo site é reduzido ao último trecho, sem caracteres de
+controle nem ponto inicial, e nunca sobrescreve um arquivo. A pasta é a do
+sistema (`xdg-user-dir DOWNLOAD`) ou `NITTY_DOWNLOADS`.
+
+## Bloqueio de anúncios
+
+- Biblioteca `adblock` (a do Brave) com EasyList, EasyPrivacy e EasyList
+  Portuguese, baixadas com `curl` e renovadas a cada 4 dias.
+- O motor montado fica em `listas/motor.bin` e é carregado antes da primeira
+  página. Montá-lo a partir das listas leva cerca de 0,17 s.
+- Pedidos bloqueados são cancelados antes de sair. Depois da carga, um CSS
+  esconde os espaços vazios.
+- A navegação principal nunca é bloqueada.
+
+## Cofre de senhas
+
+- Um arquivo 0600: AES-256-GCM, chave derivada da senha mestra com Argon2id
+  (64 MiB, 3 passadas). A senha mestra não é gravada.
+- O arquivo é relido antes de cada uso: dois Nittys abertos não apagam o que o
+  outro salvou.
+- Senhas só em `https` ou no próprio computador, com origem idêntica, conferida
+  de novo dentro da página.
+- Não protege contra um programa malicioso rodando com o mesmo usuário enquanto
+  o cofre está aberto.
+
+### Importação das senhas do Firefox
+
+O Firefox atual guarda as senhas em `logins.db`, cifradas com uma chave AES não
+exportável em `key4.db`. O Nitty copia os arquivos para uma pasta privada em
+memória e pede à NSS, a biblioteca do próprio Firefox, que decifre. O formato
+antigo (`logins.json`) não é suportado.

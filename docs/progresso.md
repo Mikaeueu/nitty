@@ -8,7 +8,7 @@
   - [x] navegação por teclado (letras sobre os links)
   - [x] importar do Firefox: favoritos, histórico e cookies
 - [x] **Fase 3, mídia:** H.264 e AAC na própria página, som, menus `<select>`
-- [ ] **Fase 4, uso diário:** downloads, cofre de senhas, bloqueio de anúncios
+- [x] **Fase 4, uso diário:** downloads, bloqueio de anúncios, cofre de senhas
 - [ ] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
 - [ ] **Ideia:** buscas sintetizadas por IA (local ou por API)
 
@@ -29,3 +29,8 @@
 - Som verificado gravando uma saída virtual: tom de 880 Hz de um MP4/AAC.
 - Menus `<select>` são desenhados sobre a página.
 - Bug evitado por teste: menu fora da borda derrubava o programa.
+- Fase 4: downloads, bloqueio de anúncios e cofre com importação do Firefox.
+- As listas de anúncios terminavam de carregar depois da primeira página. O
+  motor pronto agora fica em cache e abre antes dela.
+- A chave das senhas do Firefox não é exportável; a NSS decifra por nós.
+- No g1.globo.com, 41 pedidos bloqueados na abertura.

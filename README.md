@@ -11,7 +11,7 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 
 - Linux x86_64
 - kitty (sem tmux)
-- Rust estável e SQLite 3 (com arquivos de desenvolvimento)
+- Rust estável, SQLite 3 (com arquivos de desenvolvimento) e curl
 - Arch Linux, para vídeos H.264 (ver abaixo)
 - Cerca de 1 GB livre
 
@@ -36,6 +36,7 @@ nitty                    # página inicial
 nitty wikipedia.org      # endereço
 nitty receita de pão     # busca no DuckDuckGo
 nitty --importar-firefox # favoritos, histórico e cookies
+nitty --importar-senhas  # senhas do Firefox para o cofre
 nitty --help             # opções
 ```
 
@@ -47,15 +48,26 @@ nitty --help             # opções
 | `J` `K` `x` | trocar e fechar abas |
 | `H` `L` `r` | voltar, avançar, recarregar |
 | `b` | favoritar |
+| `D` | downloads |
+| `a` | ligar ou desligar o bloqueio de anúncios no site |
+| `p` / `P` | preencher login / salvar o login digitado |
 | `i` | enviar todas as teclas à página |
 | `?` | lista completa |
 | `Ctrl+Q` | sair |
 
 Mouse, rolagem e colar também funcionam.
 
+## Senhas
+
+O cofre é um arquivo cifrado (AES-256-GCM, chave por Argon2id) em
+`~/.local/share/nitty/cofre`, aberto com uma senha mestra e trancado após 15
+minutos sem uso. **A senha mestra não pode ser recuperada.** Uma senha só é
+preenchida a seu pedido e no mesmo endereço em que foi salva.
+
 ## Limites conhecidos
 
-- Downloads ainda não funcionam.
+- O bloqueio não cobre anúncios servidos pelo próprio site, como os do YouTube.
+- O preenchimento de senhas não alcança formulários dentro de iframes.
 - As dicas de links (`f`) não alcançam iframes.
 - Sites com DRM (Netflix e similares) não devem funcionar.
 

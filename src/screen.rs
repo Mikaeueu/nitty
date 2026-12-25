@@ -5,6 +5,7 @@
 //! sem resposta, e os quadros intermediários são trocados pelo mais novo.
 
 use crate::term::BAR_ROWS;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use std::{
     collections::VecDeque,
     ffi::CString,
@@ -198,7 +199,7 @@ impl Screen {
             BAR_ROWS + 1,
             frame.width,
             frame.height,
-            base64(frame.name.as_bytes()),
+            BASE64_STANDARD.encode(&frame.name),
         );
         if let Some(old) = self.on_screen {
             cmd.push_str(&format!("\x1b_Ga=d,d=I,i={old},q=2\x1b\\"));
@@ -350,39 +351,9 @@ fn remove_stale() {
     }
 }
 
-fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in data.chunks(3) {
-        let n = u32::from(c[0]) << 16
-            | u32::from(*c.get(1).unwrap_or(&0)) << 8
-            | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[(n >> (18 - 6 * i)) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_rfc4648() {
-        for (i, o) in [
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64(i.as_bytes()), o);
-        }
-    }
 
     #[test]
     fn popup_is_clipped_to_the_page() {

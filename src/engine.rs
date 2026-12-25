@@ -1,15 +1,21 @@
 //! Motor web: Chromium (CEF) sem janela, entregando pixels em memória.
 
+// As macros do `cef` geram construtores com um argumento por campo.
+#![allow(clippy::too_many_arguments)]
+
 use crate::{
+    block::Blocker,
+    downloads::{self, Download},
     firefox,
     input::{self, KeyKind},
     screen::Screen,
     term::{WAKE_CLOSED, WAKE_REDRAW, wake},
+    vault::Login,
 };
 use cef::{rc::Rc as _, *};
 use std::{
     os::raw::c_int,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -26,6 +32,8 @@ pub struct Page {
     pub error: Option<String>,
     /// Há um campo de texto em foco: as teclas pertencem à página.
     pub editable: bool,
+    /// Pedidos bloqueados desde que a página abriu.
+    pub blocked: u32,
 }
 
 pub struct Tab {
@@ -39,8 +47,22 @@ pub struct Tab {
 /// O que o motor pede ao laço principal.
 pub enum Request {
     OpenTab(String),
-    Visited { url: String, title: String },
-    Hints { tab: u64, targets: Vec<Target> },
+    Visited {
+        url: String,
+        title: String,
+    },
+    Hints {
+        tab: u64,
+        targets: Vec<Target>,
+    },
+    /// Usuário e senha lidos do formulário da página, a pedido do usuário.
+    LoginRead {
+        tab: u64,
+        login: Option<(String, String)>,
+    },
+    /// Quais campos foram preenchidos: (usuário, senha).
+    LoginFilled(Option<(bool, bool)>),
+    Notice(String),
 }
 
 /// Algo clicável: canto superior esquerdo (para o rótulo) e ponto do clique.
@@ -58,18 +80,30 @@ pub struct Shared {
     pub tabs: Mutex<Vec<Tab>>,
     pub active: AtomicU64,
     pub requests: Mutex<Vec<Request>>,
+    pub blocker: Arc<Blocker>,
+    pub downloads: Mutex<Vec<Download>>,
+    download_dir: PathBuf,
     next_id: AtomicU64,
     fps: i32,
 }
 
 impl Shared {
-    pub fn new(size: (u32, u32), screen: Screen, fps: i32) -> Arc<Self> {
+    pub fn new(
+        size: (u32, u32),
+        screen: Screen,
+        fps: i32,
+        blocker: Arc<Blocker>,
+        download_dir: PathBuf,
+    ) -> Arc<Self> {
         Arc::new(Self {
             size: Mutex::new(size),
             screen: Mutex::new(screen),
             tabs: Mutex::default(),
             active: AtomicU64::new(0),
             requests: Mutex::default(),
+            blocker,
+            downloads: Mutex::default(),
+            download_dir,
             next_id: AtomicU64::new(1),
             fps,
         })
@@ -179,13 +213,31 @@ impl Shared {
     /// Pede as posições dos elementos clicáveis; a resposta chega como
     /// `Request::Hints`.
     pub fn find_targets(&self) {
-        let message = serde_json::json!({
-            "id": HINTS_MESSAGE,
-            "method": "Runtime.evaluate",
-            "params": { "expression": include_str!("hints.js"), "returnByValue": true }
-        });
         if let Some(host) = self.host() {
-            host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+            evaluate(&host, HINTS_MESSAGE, include_str!("hints.js"));
+        }
+    }
+
+    pub fn read_login(&self, origin: &str) {
+        self.login_script(LOGIN_READ_MESSAGE, "ler", origin, "", "");
+    }
+
+    pub fn fill_login(&self, login: &Login) {
+        self.login_script(
+            LOGIN_FILL_MESSAGE,
+            "preencher",
+            &login.origin,
+            &login.user,
+            &login.password,
+        );
+    }
+
+    fn login_script(&self, id: i32, mode: &str, origin: &str, user: &str, password: &str) {
+        // Os valores entram como JSON, nunca como código.
+        let args = serde_json::json!([mode, origin, user, password]);
+        let script = format!("({})(...{args})", include_str!("login.js").trim_end());
+        if let Some(host) = self.host() {
+            evaluate(&host, id, &script);
         }
     }
 
@@ -237,6 +289,19 @@ impl Shared {
 }
 
 const HINTS_MESSAGE: i32 = 1;
+const NAMES_MESSAGE: i32 = 2;
+const LOGIN_READ_MESSAGE: i32 = 3;
+const LOGIN_FILL_MESSAGE: i32 = 4;
+
+/// Executa um script na página; o resultado volta pelo `NittyDevTools`.
+fn evaluate(host: &BrowserHost, id: i32, script: &str) {
+    let message = serde_json::json!({
+        "id": id,
+        "method": "Runtime.evaluate",
+        "params": { "expression": script, "returnByValue": true }
+    });
+    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+}
 
 fn window_info() -> WindowInfo {
     WindowInfo {
@@ -260,7 +325,8 @@ fn client(shared: &Arc<Shared>, tab: u64) -> Client {
         NittyDisplay::new(shared.clone(), tab),
         NittyLoad::new(shared.clone(), tab),
         NittyLife::new(shared.clone(), tab),
-        NittyRequest::new(shared.clone()),
+        NittyRequest::new(shared.clone(), NittyResource::new(shared.clone(), tab)),
+        NittyDownload::new(shared.clone()),
         shared.clone(),
         tab,
     )
@@ -424,7 +490,7 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_loading_state_change(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             is_loading: c_int,
             _can_go_back: c_int,
             _can_go_forward: c_int,
@@ -436,6 +502,9 @@ wrap_load_handler! {
                 }
             });
             if is_loading == 0 {
+                if let Some(host) = browser.and_then(|b| b.host()) {
+                    evaluate(&host, NAMES_MESSAGE, include_str!("names.js"));
+                }
                 let tabs = self.shared.tabs.lock().unwrap();
                 let page = tabs.iter().find(|t| t.id == self.tab).map(|t| t.page.clone());
                 drop(tabs);
@@ -452,7 +521,10 @@ wrap_load_handler! {
             _transition_type: TransitionType,
         ) {
             if frame.is_some_and(|f| f.is_main() == 1) {
-                self.shared.update(self.tab, |p| p.editable = false);
+                self.shared.update(self.tab, |p| {
+                    p.editable = false;
+                    p.blocked = 0;
+                });
             }
         }
 
@@ -555,9 +627,23 @@ wrap_life_span_handler! {
 wrap_request_handler! {
     struct NittyRequest {
         shared: Arc<Shared>,
+        resource: ResourceRequestHandler,
     }
 
     impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut cef::Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(self.resource.clone())
+        }
+
         /// Ctrl+clique e botão do meio.
         fn on_open_urlfrom_tab(
             &self,
@@ -571,6 +657,114 @@ wrap_request_handler! {
                 self.shared.request(Request::OpenTab(url.to_string()));
             }
             1
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct NittyResource {
+        shared: Arc<Shared>,
+        tab: u64,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut cef::Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else {
+                return ReturnValue::CONTINUE;
+            };
+            let kind = match request.resource_type() {
+                ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME => {
+                    return ReturnValue::CONTINUE;
+                }
+                ResourceType::SUB_FRAME | ResourceType::NAVIGATION_PRELOAD_SUB_FRAME => {
+                    "sub_frame"
+                }
+                ResourceType::STYLESHEET => "stylesheet",
+                ResourceType::SCRIPT => "script",
+                ResourceType::IMAGE | ResourceType::FAVICON => "image",
+                ResourceType::FONT_RESOURCE => "font",
+                ResourceType::OBJECT => "object",
+                ResourceType::MEDIA => "media",
+                ResourceType::XHR => "xhr",
+                ResourceType::PING => "ping",
+                _ => "other",
+            };
+            let url = CefString::from(&request.url()).to_string();
+            let mut page = CefString::from(&request.first_party_for_cookies()).to_string();
+            if page.is_empty() {
+                let tabs = self.shared.tabs.lock().unwrap();
+                if let Some(t) = tabs.iter().find(|t| t.id == self.tab) {
+                    page = t.page.url.clone();
+                }
+            }
+            if self.shared.blocker.blocks(&url, &page, kind) {
+                self.shared.update(self.tab, |p| p.blocked += 1);
+                ReturnValue::CANCEL
+            } else {
+                ReturnValue::CONTINUE
+            }
+        }
+    }
+}
+
+wrap_download_handler! {
+    struct NittyDownload {
+        shared: Arc<Shared>,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> c_int {
+            let (Some(item), Some(callback)) = (download_item, callback) else {
+                return 0;
+            };
+            let suggested = suggested_name.map(ToString::to_string).unwrap_or_default();
+            let mut list = self.shared.downloads.lock().unwrap();
+            let path = downloads::free_path(&self.shared.download_dir, &suggested, &list);
+            list.push(Download::new(item.id(), path.clone()));
+            drop(list);
+            callback.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else { return };
+            let mut list = self.shared.downloads.lock().unwrap();
+            // Avisos anteriores a `on_before_download` ainda não têm destino.
+            let Some(d) = list.iter_mut().find(|d| d.id == item.id()) else {
+                return;
+            };
+            let notice = d.update(item, callback.cloned());
+            drop(list);
+            match notice {
+                Some(text) => self.shared.request(Request::Notice(text)),
+                None => wake(WAKE_REDRAW),
+            }
         }
     }
 }
@@ -589,17 +783,59 @@ wrap_dev_tools_message_observer! {
             _success: c_int,
             result: Option<&[u8]>,
         ) {
-            if message_id == HINTS_MESSAGE {
-                let targets = result.map(parse_targets).unwrap_or_default();
-                self.shared.request(Request::Hints { tab: self.tab, targets });
+            let json = result
+                .and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
+                .unwrap_or_default();
+            let value = &json["result"]["value"];
+            match message_id {
+                HINTS_MESSAGE => self.shared.request(Request::Hints {
+                    tab: self.tab,
+                    targets: parse_targets(value),
+                }),
+                NAMES_MESSAGE => self.hide_ads(value),
+                LOGIN_READ_MESSAGE => self.shared.request(Request::LoginRead {
+                    tab: self.tab,
+                    login: serde_json::from_value(value.clone()).ok(),
+                }),
+                LOGIN_FILL_MESSAGE => self.shared.request(Request::LoginFilled(
+                    serde_json::from_value(value.clone()).ok(),
+                )),
+                _ => {}
             }
         }
     }
 }
 
-fn parse_targets(json: &[u8]) -> Vec<Target> {
-    let json: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
-    json["result"]["value"]
+impl NittyDevTools {
+    fn hide_ads(&self, names: &serde_json::Value) {
+        let (classes, ids): (Vec<String>, Vec<String>) =
+            serde_json::from_value(names.clone()).unwrap_or_default();
+        let tabs = self.shared.tabs.lock().unwrap();
+        let Some((url, browser)) = tabs
+            .iter()
+            .find(|t| t.id == self.tab)
+            .and_then(|t| Some((t.page.url.clone(), t.browser.clone()?)))
+        else {
+            return;
+        };
+        drop(tabs);
+        let css = self.shared.blocker.css(&url, &classes, &ids);
+        if css.is_empty() {
+            return;
+        }
+        if let Some(frame) = browser.main_frame() {
+            let script = format!(
+                "(c=>{{const s=document.createElement('style');s.textContent=c;\
+                 document.documentElement.append(s)}})({})",
+                serde_json::Value::from(css)
+            );
+            frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+        }
+    }
+}
+
+fn parse_targets(value: &serde_json::Value) -> Vec<Target> {
+    value
         .as_array()
         .into_iter()
         .flatten()
@@ -622,6 +858,7 @@ wrap_client! {
         load: LoadHandler,
         life: LifeSpanHandler,
         request: RequestHandler,
+        download: DownloadHandler,
         shared: Arc<Shared>,
         tab: u64,
     }
@@ -647,6 +884,10 @@ wrap_client! {
         fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(self.load.clone()) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life.clone()) }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.download.clone())
+        }
+
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
     }
 }
@@ -921,14 +1162,14 @@ mod tests {
 
     #[test]
     fn targets_ignore_malformed_items() {
-        let json = br#"{"result":{"type":"object","value":[[1,2,3.7,4],["x",1,1,1],[1]]}}"#;
+        let json = serde_json::json!([[1, 2, 3.7, 4], ["x", 1, 1, 1], [1]]);
         let t = Target {
             left: 1,
             top: 2,
             x: 3,
             y: 4,
         };
-        assert_eq!(parse_targets(json), [t]);
-        assert!(parse_targets(b"nada").is_empty());
+        assert_eq!(parse_targets(&json), [t]);
+        assert!(parse_targets(&"nada".into()).is_empty());
     }
 }

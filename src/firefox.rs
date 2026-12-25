@@ -1,7 +1,12 @@
 //! Leitura do perfil do Firefox. Nunca escreve nele: copia os bancos para uma
 //! pasta privada temporária, lê a cópia e a apaga.
 
-use crate::store::{Mark, Visit, is_web};
+use crate::{
+    nss::Nss,
+    store::{Mark, Visit, is_web},
+    vault::{Login, secure_origin},
+};
+use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use rusqlite::Connection;
 use std::{
     error::Error,
@@ -64,27 +69,103 @@ impl Drop for TempDir {
     }
 }
 
-pub fn read(profile: &Path) -> Result<Data, Box<dyn Error>> {
-    // XDG_RUNTIME_DIR fica em memória e só o próprio usuário acessa.
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = base.join(format!("nitty-importar-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let dir = TempDir(dir);
+impl TempDir {
+    /// XDG_RUNTIME_DIR fica em memória e só o próprio usuário acessa.
+    fn new() -> std::io::Result<Self> {
+        let base =
+            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("nitty-importar-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        Ok(Self(dir))
+    }
 
-    let open = |name: &str| -> Result<Connection, Box<dyn Error>> {
-        // O -wal traz as mudanças que o Firefox aberto ainda não consolidou.
-        for suffix in ["", "-wal"] {
-            let file = format!("{name}{suffix}");
-            let from = profile.join(&file);
-            if suffix.is_empty() || from.exists() {
-                fs::copy(from, dir.0.join(file))?;
-            }
+    fn copy(&self, profile: &Path, name: &str) -> std::io::Result<()> {
+        fs::copy(profile.join(name), self.0.join(name)).map(|_| ())
+    }
+
+    /// Copia um banco e o seu -wal, que traz as mudanças que o Firefox aberto
+    /// ainda não consolidou.
+    fn open(&self, profile: &Path, name: &str) -> Result<Connection, Box<dyn Error>> {
+        self.copy(profile, name)?;
+        let wal = format!("{name}-wal");
+        if profile.join(&wal).exists() {
+            self.copy(profile, &wal)?;
         }
-        Ok(Connection::open(dir.0.join(name))?)
-    };
+        Ok(Connection::open(self.0.join(name))?)
+    }
+}
 
+/// Senhas salvas e quantas ficaram de fora (autenticação HTTP ou sites sem
+/// https). `ask` pede a senha principal do Firefox, se houver uma.
+pub fn read_logins(
+    profile: &Path,
+    ask: impl Fn() -> std::io::Result<String>,
+) -> Result<(Vec<Login>, usize), Box<dyn Error>> {
+    if !profile.join("logins.db").exists() {
+        return Err("este perfil não tem logins.db (Firefox antigo ou sem senhas)".into());
+    }
+    let dir = TempDir::new()?;
+    let db = dir.open(profile, "logins.db")?;
+    for name in ["key4.db", "key4.db-wal", "cert9.db", "pkcs11.txt"] {
+        if profile.join(name).exists() {
+            dir.copy(profile, name)?;
+        }
+    }
+    let nss = Nss::open(&dir.0)?;
+    if !nss.login("")? && !nss.login(&zeroize::Zeroizing::new(ask()?))? {
+        return Err("senha principal do Firefox incorreta".into());
+    }
+
+    let rows: Vec<(String, Option<String>, String)> = db
+        .prepare(
+            "SELECT origin, httpRealm, secFields FROM loginsL WHERE is_deleted = 0
+             UNION ALL SELECT origin, httpRealm, secFields FROM loginsM WHERE is_overridden = 0",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut logins = vec![];
+    let mut skipped = 0;
+    for (origin, realm, fields) in rows {
+        match secure_origin(&origin) {
+            Some(origin) if realm.is_none() => {
+                let (user, password) = decrypt(&nss, &fields)
+                    .ok_or_else(|| format!("a senha de {origin} não pôde ser decifrada"))?;
+                logins.push(Login {
+                    origin,
+                    user,
+                    password,
+                });
+            }
+            _ => skipped += 1,
+        }
+    }
+    Ok((logins, skipped))
+}
+
+/// JWE compacto: cabeçalho..nonce.dados.marca, com chave direta e A256GCM.
+fn decrypt(nss: &Nss, jwe: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = jwe.split('.').collect();
+    let [header, _, nonce, data, tag] = parts[..] else {
+        return None;
+    };
+    let nonce: [u8; 12] = B64.decode(nonce).ok()?.try_into().ok()?;
+    let mut msg = B64.decode(data).ok()?;
+    msg.extend(B64.decode(tag).ok()?);
+    let plain = nss
+        .decrypt(c"as-logins-key", &nonce, header.as_bytes(), &msg)
+        .ok()?;
+    let fields: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+    let text = |short: &str, long: &str| {
+        let value = fields.get(short).or(fields.get(long))?;
+        value.as_str().map(str::to_owned)
+    };
+    Some((text("u", "username")?, text("p", "password")?))
+}
+
+pub fn read(profile: &Path) -> Result<Data, Box<dyn Error>> {
+    let dir = TempDir::new()?;
     let mut data = Data::default();
-    let places = open("places.sqlite")?;
+    let places = dir.open(profile, "places.sqlite")?;
     data.history = places
         .prepare(
             "SELECT url, coalesce(title, ''), visit_count, coalesce(last_visit_date, 0) / 1000000
@@ -116,7 +197,7 @@ pub fn read(profile: &Path) -> Result<Data, Box<dyn Error>> {
     data.history.retain(|v| is_web(&v.url));
     data.bookmarks.retain(|m| is_web(&m.url));
 
-    let cookies = open("cookies.sqlite")?;
+    let cookies = dir.open(profile, "cookies.sqlite")?;
     data.cookies = cookies
         .prepare(
             "SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite
