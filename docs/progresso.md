@@ -10,7 +10,7 @@
 - [x] **Fase 3, mídia:** H.264 e AAC na própria página, som, menus `<select>`
 - [x] **Fase 4, uso diário:** downloads, bloqueio de anúncios, cofre de senhas
 - [x] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
-- [ ] **Ideia:** buscas sintetizadas por IA (local ou por API)
+- [x] **Fase 6, busca resumida por IA** com a chave de API do usuário
 
 ## Diário
 
@@ -37,3 +37,5 @@
 - Quadradinhos em títulos japoneses: faltava uma fonte CJK no sistema. Com uma
   instalada, a página e as abas mostram tudo certo.
 - Fase 5: 30 FPS na bateria e 60 na tomada, com troca automática.
+- Fase 6: `I` configura o serviço de IA e `s` resume a busca. Testado com um
+  serviço falso; falta testar com serviços reais.

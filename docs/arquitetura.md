@@ -96,3 +96,16 @@ antigo (`logins.json`) não é suportado.
 60 FPS na tomada e 30 na bateria. A tomada é lida em `/sys/class/power_supply`
 a cada 3 segundos, sem alterar o perfil de energia do sistema. `e` força um
 modo até fechar; `NITTY_FPS` fixa o ritmo.
+
+## Busca resumida por IA
+
+- Os resultados são lidos da página do DuckDuckGo que o usuário abriu; não há
+  consulta automática por fora.
+- Todos os serviços usam o formato da OpenAI, menos a Anthropic. A lista de
+  modelos vem de cada serviço.
+- As chamadas usam `curl`; endereço, chave e conteúdo vão pela entrada padrão,
+  pois argumentos são visíveis a outros programas. Só `https`, exceto no próprio
+  computador, e sem seguir redirecionamentos.
+- A resposta é tratada como texto: sem caracteres de controle e sem links
+  próprios. As fontes são sempre as da página de busca.
+- Fechar o painel ou sair da busca interrompe a resposta.

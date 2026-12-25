@@ -29,7 +29,38 @@ pub fn to_url(text: &str) -> String {
     format!("https://duckduckgo.com/?q={}", encode(text, b""))
 }
 
-fn encode(text: &str, keep: &[u8]) -> String {
+/// O que foi pesquisado, se o endereço é uma busca do DuckDuckGo.
+pub fn search_query(url: &str) -> Option<String> {
+    let (page, query) = url.split_once('?')?;
+    if page != HOME {
+        return None;
+    }
+    let query = query.split('#').next()?;
+    let raw = query.split('&').find_map(|p| p.strip_prefix("q="))?;
+    let text = decode(raw).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).filter(|_| bytes[i] == b'%');
+        let byte = hex
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(match (byte, bytes[i]) {
+            (Some(b), _) => b,
+            (None, b'+') => b' ',
+            (None, b) => b,
+        });
+        i += if byte.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn encode(text: &str, keep: &[u8]) -> String {
     text.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep.contains(&b) {
@@ -44,6 +75,19 @@ fn encode(text: &str, keep: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_round_trip() {
+        for q in ["receita de pão", "c++ 100% & a=b #x", "日本"] {
+            assert_eq!(search_query(&to_url(q)).as_deref(), Some(q));
+        }
+        let q = search_query("https://duckduckgo.com/?t=h_&q=a+b&ia=web");
+        assert_eq!(q.as_deref(), Some("a b"));
+        assert_eq!(decode("%zz%"), "%zz%");
+        for no in [HOME, "https://duckduckgo.com/?q=", "https://mau.test/?q=a"] {
+            assert_eq!(search_query(no), None);
+        }
+    }
 
     #[test]
     fn urls() {

@@ -4,27 +4,33 @@
 //! - barra de endereço ou dicas abertas: letras vão para elas.
 
 use crate::{
+    ai::{self, Config, PROVIDERS, Settings, Source},
     block,
     downloads::State,
     engine::{self, Mouse, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
     power::Power,
     store::{Entry, Store},
-    term::{BAR_ROWS, Size},
+    term::{BAR_ROWS, Size, WAKE_REDRAW, wake},
     ui,
-    url::{HOME, to_url},
+    url::{HOME, encode, search_query, to_url},
     vault::{Login, Vault, secure_origin},
 };
 use cef::{ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, MouseEvent, Range};
 use std::{
+    cell::Cell,
     collections::HashSet,
     io,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
 const SUGGESTIONS: usize = 10;
+const MODELS: usize = 15;
 
 mod vk {
     pub const BACKSPACE: i32 = 0x08;
@@ -60,6 +66,12 @@ pub enum Kind {
     Confirm(Zeroizing<String>, After),
     /// Escolher entre várias contas do mesmo site.
     Account(Vec<Login>),
+    /// Busca com resumo por IA.
+    Ask,
+    Provider,
+    ServiceUrl(Box<Config>),
+    Key(Box<Config>),
+    Model(Box<Config>, Vec<String>),
 }
 
 #[derive(Default)]
@@ -73,21 +85,27 @@ pub struct Edit {
 }
 
 impl Edit {
-    pub fn label(&self) -> &'static str {
-        match self.kind {
-            Kind::Address if self.new_tab => " nova aba: ",
-            Kind::Address => " abrir: ",
-            Kind::Unlock(_) => " senha mestra: ",
-            Kind::Create(_) => " crie uma senha mestra (8 ou mais): ",
-            Kind::Confirm(..) => " repita a senha mestra: ",
-            Kind::Account(_) => " qual conta? (setas e Enter) ",
+    pub fn label(&self) -> String {
+        match &self.kind {
+            Kind::Address if self.new_tab => " nova aba: ".into(),
+            Kind::Address => " abrir: ".into(),
+            Kind::Unlock(_) => " senha mestra: ".into(),
+            Kind::Create(_) => " crie uma senha mestra (8 ou mais): ".into(),
+            Kind::Confirm(..) => " repita a senha mestra: ".into(),
+            Kind::Account(_) => " qual conta? (setas e Enter) ".into(),
+            Kind::Ask => " busca resumida: ".into(),
+            Kind::Provider => " serviço de IA? (setas e Enter) ".into(),
+            Kind::ServiceUrl(_) => " endereço da API (termina em /v1): ".into(),
+            Kind::Key(c) if c.key.is_empty() => format!(" cole a chave de {}: ", c.provider.name),
+            Kind::Key(c) => format!(" nova chave de {} (vazio mantém): ", c.provider.name),
+            Kind::Model(..) => " modelo? (digite para filtrar) ".into(),
         }
     }
 
     pub fn is_secret(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Unlock(_) | Kind::Create(_) | Kind::Confirm(..)
+            Kind::Unlock(_) | Kind::Create(_) | Kind::Confirm(..) | Kind::Key(_)
         )
     }
 
@@ -111,6 +129,31 @@ impl Edit {
 
     fn value(&self) -> String {
         self.text.iter().collect()
+    }
+}
+
+/// Resposta que chega aos poucos de outra thread.
+#[derive(Default)]
+pub struct Answer {
+    pub text: String,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+pub struct Summary {
+    tab: u64,
+    pub query: String,
+    pub model: String,
+    pub sources: Vec<Source>,
+    pub answer: Arc<Mutex<Answer>>,
+    /// Limitado ao tamanho do texto por quem desenha.
+    pub scroll: Cell<usize>,
+    canceled: Arc<AtomicBool>,
+}
+
+impl Drop for Summary {
+    fn drop(&mut self) {
+        self.canceled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -173,6 +216,10 @@ pub struct App {
     bookmark: (String, bool),
     vault: Vault,
     power: Power,
+    settings: Settings,
+    summary: Option<Summary>,
+    /// Busca a resumir assim que a página abrir: aba, pergunta e início.
+    searching: Option<(u64, String, Instant)>,
     show_downloads: bool,
     /// Já avisou que sair interrompe downloads.
     quit_warned: Option<Instant>,
@@ -181,7 +228,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(shared: Arc<Shared>, size: Size, store: Store, vault: Vault, power: Power) -> Self {
+    pub fn new(
+        shared: Arc<Shared>,
+        size: Size,
+        store: Store,
+        vault: Vault,
+        power: Power,
+        settings: Settings,
+    ) -> Self {
         Self {
             shared,
             size,
@@ -198,6 +252,9 @@ impl App {
             bookmark: Default::default(),
             vault,
             power,
+            settings,
+            summary: None,
+            searching: None,
             show_downloads: false,
             quit_warned: None,
             drawn: Default::default(),
@@ -243,6 +300,20 @@ impl App {
                     }
                 }
                 Request::Notice(text) => self.notify(text),
+                Request::Results { tab, sources } => self.summarize(tab, sources),
+                Request::Models(config, models) => match models {
+                    // Não atropela o que o usuário estiver digitando agora.
+                    Ok(_) if self.edit.is_some() => {}
+                    Ok(models) => {
+                        self.notice = None;
+                        self.edit = Some(Edit {
+                            kind: Kind::Model(config, models),
+                            ..Default::default()
+                        });
+                        self.suggest();
+                    }
+                    Err(e) => self.notify(e),
+                },
                 Request::LoginRead { tab, login } => {
                     let page = self.shared.page();
                     match (secure_origin(&page.url), login) {
@@ -274,6 +345,214 @@ impl App {
                 }
             }
         }
+    }
+
+    /// `s`: resume a busca aberta ou pergunta o que buscar.
+    fn ask(&mut self) {
+        if self.settings.active().is_none() {
+            self.choose_provider();
+            self.notify("primeiro, escolha um serviço de IA");
+            return;
+        }
+        match search_query(&self.shared.page().url) {
+            Some(query) => self.search_for_summary(query),
+            None => {
+                self.edit = Some(Edit {
+                    kind: Kind::Ask,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    fn search_for_summary(&mut self, query: String) {
+        self.summary = None;
+        self.searching = Some((self.shared.active(), query, Instant::now()));
+    }
+
+    /// Pede os resultados quando a página da busca termina de abrir, e fecha
+    /// o resumo quando a aba sai dela.
+    pub fn poll_search(&mut self) {
+        let page = self.shared.page();
+        let here = |tab, query: &str| {
+            tab == self.shared.active() && search_query(&page.url).as_deref() == Some(query)
+        };
+        if let Some((tab, query, since)) = &self.searching {
+            if here(*tab, query) && !page.loading {
+                self.shared.read_results();
+                self.searching = None;
+                self.notify("lendo os resultados...");
+            } else if since.elapsed() > Duration::from_secs(20) {
+                self.searching = None;
+                self.notify("a busca não abriu; resumo cancelado");
+            }
+        } else if let Some(s) = &self.summary
+            && s.tab == self.shared.active()
+            && !here(s.tab, &s.query)
+        {
+            self.summary = None;
+        }
+    }
+
+    fn summarize(&mut self, tab: u64, sources: Vec<Source>) {
+        let page = self.shared.page();
+        let (Some(query), Some(config)) = (search_query(&page.url), self.settings.active()) else {
+            return;
+        };
+        if tab != self.shared.active() {
+            return;
+        }
+        if sources.is_empty() {
+            self.notify("não encontrei resultados nesta página");
+            return;
+        }
+        let summary = Summary {
+            tab,
+            model: format!("{}, {}", config.provider.name, config.model),
+            answer: Arc::default(),
+            scroll: Cell::new(0),
+            canceled: Arc::default(),
+            query,
+            sources,
+        };
+        let question = ai::summary_question(&summary.query, &summary.sources);
+        let (answer, canceled) = (summary.answer.clone(), summary.canceled.clone());
+        std::thread::spawn(move || {
+            let result = config.ask(ai::SUMMARY_RULES, &question, |text| {
+                answer.lock().unwrap().text.push_str(text);
+                wake(WAKE_REDRAW);
+                !canceled.load(Ordering::Relaxed)
+            });
+            let mut answer = answer.lock().unwrap();
+            answer.done = true;
+            answer.error = result.err();
+            drop(answer);
+            wake(WAKE_REDRAW);
+        });
+        self.notice = None;
+        self.summary = Some(summary);
+    }
+
+    /// Resumo da aba ativa.
+    fn visible_summary(&self) -> Option<&Summary> {
+        self.summary
+            .as_ref()
+            .filter(|s| s.tab == self.shared.active())
+    }
+
+    /// Teclas do painel; devolve `false` para as que não são dele.
+    fn summary_key(&mut self, key: i32, text: &str) -> bool {
+        let Some(summary) = &mut self.summary else {
+            return false;
+        };
+        match (key, text) {
+            (vk::ESC, _) => self.summary = None,
+            (vk::DOWN, _) | (_, "j") => summary.scroll.set(summary.scroll.get() + 1),
+            (vk::UP, _) | (_, "k") => {
+                summary.scroll.set(summary.scroll.get().saturating_sub(1));
+            }
+            _ => {
+                let source = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                let Some(Source(_, url, _)) = source.and_then(|i| summary.sources.get(i)) else {
+                    return false;
+                };
+                let url = url.clone();
+                self.open_tab(&url, false);
+            }
+        }
+        true
+    }
+
+    /// `I`: escolher o serviço de IA, a chave e o modelo.
+    fn choose_provider(&mut self) {
+        let active = self.settings.active().map(|c| c.provider.id);
+        let mut suggestions: Vec<Entry> = PROVIDERS
+            .iter()
+            .map(|p| Entry {
+                title: p.name.into(),
+                url: if active == Some(p.id) {
+                    "em uso".into()
+                } else if self.settings.saved(p).is_some() {
+                    "chave salva".into()
+                } else {
+                    p.keys.into()
+                },
+                bookmark: active == Some(p.id),
+            })
+            .collect();
+        if active.is_some() {
+            suggestions.push(Entry {
+                title: "Apagar todas as chaves salvas".into(),
+                url: String::new(),
+                bookmark: false,
+            });
+        }
+        self.edit = Some(Edit {
+            kind: Kind::Provider,
+            picked: Some(0),
+            suggestions,
+            ..Default::default()
+        });
+    }
+
+    fn provider_chosen(&mut self, index: usize) {
+        let Some(provider) = PROVIDERS.get(index) else {
+            match self.settings.clear() {
+                Ok(()) => self.notify("chaves de IA apagadas"),
+                Err(e) => self.notify(e),
+            }
+            return;
+        };
+        let config = self.settings.saved(provider);
+        let config = Box::new(config.unwrap_or_else(|| Config::new(provider)));
+        if provider.url.is_empty() {
+            let mut edit = Edit::default();
+            edit.insert(&config.url);
+            edit.kind = Kind::ServiceUrl(config);
+            self.edit = Some(edit);
+        } else if provider.keys.is_empty() {
+            self.list_models(config);
+        } else {
+            self.edit = Some(Edit {
+                kind: Kind::Key(config),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn list_models(&mut self, config: Box<Config>) {
+        self.notify(format!("consultando {}...", config.provider.name));
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let models = config.models();
+            // Serviço próprio sem lista: o nome do modelo é digitado.
+            let models = match models {
+                Err(e) if config.provider.url.is_empty() && e.contains("erro 404") => Ok(vec![]),
+                other => other,
+            };
+            shared.request(Request::Models(config, models));
+        });
+    }
+
+    fn model_chosen(&mut self, mut config: Box<Config>, model: String) {
+        if model.is_empty() {
+            self.notify("nenhum modelo escolhido; nada mudou");
+            return;
+        }
+        config.model = model;
+        if let Err(e) = self.settings.save(&config) {
+            self.notify(e);
+            return;
+        }
+        self.notify(format!("salvo; testando {}...", config.model));
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let result = config.ask("Responda só: ok", "Teste", |_| true);
+            shared.request(Request::Notice(match result {
+                Ok(()) => format!("IA pronta: {}. Tecle s para buscar", config.model),
+                Err(e) => format!("salvo, mas o teste falhou: {e}"),
+            }));
+        });
     }
 
     fn save_login(&mut self) {
@@ -360,6 +639,47 @@ impl App {
                 if let Some(login) = edit.picked.and_then(|i| logins.get(i)) {
                     self.shared.fill_login(login);
                 }
+            }
+            Kind::Ask => {
+                if !text.trim().is_empty() {
+                    let url = format!("{HOME}?q={}", encode(text.trim(), b""));
+                    self.go(&url, false);
+                    self.search_for_summary(text.trim().to_owned());
+                }
+            }
+            Kind::Provider => {
+                if let Some(i) = edit.picked {
+                    self.provider_chosen(i);
+                }
+            }
+            Kind::ServiceUrl(mut config) => match config.set_url(&text) {
+                Ok(()) => {
+                    self.edit = Some(Edit {
+                        kind: Kind::Key(config),
+                        ..Default::default()
+                    });
+                }
+                Err(e) => self.notify(e),
+            },
+            Kind::Key(mut config) => {
+                let own = config.provider.url.is_empty();
+                if text.trim().is_empty() && config.key.is_empty() && !own {
+                    self.notify("nenhuma chave informada; nada mudou");
+                    return;
+                }
+                if !text.trim().is_empty()
+                    && let Err(e) = config.set_key(&text)
+                {
+                    return self.notify(e);
+                }
+                self.list_models(config);
+            }
+            Kind::Model(config, _) => {
+                let model = match edit.picked {
+                    Some(i) => edit.suggestions[i].title.clone(),
+                    None => text.trim().to_owned(),
+                };
+                self.model_chosen(config, model);
             }
             Kind::Unlock(after) => match self.vault.unlock(&text) {
                 Ok(()) => self.vault_ready(after),
@@ -503,6 +823,9 @@ impl App {
             self.click_bar(button, row, x.max(0) as u32 / self.size.cell_w);
             return;
         }
+        if self.edit.is_none() && self.click_summary(button, row, motion || up) {
+            return;
+        }
         if !motion && !up && self.edit.is_some() {
             let row = (row - BAR_ROWS) as usize;
             if let Some(mut edit) = self.edit.take()
@@ -518,6 +841,31 @@ impl App {
             let y = y - (BAR_ROWS * self.size.cell_h) as i32;
             self.mouse.send(&host, button, (x, y), mods, motion, up);
         }
+    }
+
+    /// Mouse sobre o painel do resumo: rola ou abre a fonte clicada.
+    fn click_summary(&mut self, button: u32, row: u32, moving: bool) -> bool {
+        let Some(row) = row.checked_sub(BAR_ROWS) else {
+            return false;
+        };
+        let Some(lines) = self
+            .visible_summary()
+            .map(|s| ui::summary_lines(s, self.size))
+        else {
+            return false;
+        };
+        let Some((_, source)) = lines.get(row as usize) else {
+            return false;
+        };
+        let key = match (button, source) {
+            _ if moving => return true,
+            (64, _) => "k".into(),
+            (65, _) => "j".into(),
+            (0, Some(i)) => (i + 1).to_string(),
+            _ => return true,
+        };
+        self.summary_key(0, &key);
+        true
     }
 
     fn click_bar(&mut self, button: u32, row: u32, col: u32) {
@@ -561,6 +909,7 @@ impl App {
         const T: i32 = vk::key(b'T');
         const W: i32 = vk::key(b'W');
         const P: i32 = vk::key(b'P');
+        const S: i32 = vk::key(b'S');
         if (key, mods) == (Q, CTRL) {
             return kind == KeyKind::Press && self.confirm_quit();
         }
@@ -574,6 +923,7 @@ impl App {
             (W, CTRL) => self.shared.close(self.shared.active()),
             (P, CTRL) => self.with_vault(After::Fill),
             (P, ALT) => self.save_login(),
+            (S, CTRL) => self.ask(),
             (vk::TAB, CTRL) => self.move_tab(1),
             (vk::LEFT, ALT) => self.browser(|b| b.go_back()),
             (vk::RIGHT, ALT) => self.browser(|b| b.go_forward()),
@@ -593,6 +943,11 @@ impl App {
                 }
             }
             _ if self.hints.is_some() => self.hint_key(key, text),
+            _ if mods & (CTRL | ALT) == 0
+                && !self.passthrough
+                && self.visible_summary().is_some()
+                && (key == vk::ESC || !self.shared.page().editable)
+                && self.summary_key(key, text) => {}
             _ if self.passthrough => {
                 if key == vk::ESC {
                     self.passthrough = false;
@@ -673,6 +1028,8 @@ impl App {
                 self.shared.set_fps(self.power.fps());
                 self.notify(mode);
             }
+            "s" => self.ask(),
+            "I" => self.choose_provider(),
             "i" => self.passthrough = true,
             "?" => self.help = !help,
             _ => return false,
@@ -757,6 +1114,24 @@ impl App {
     }
 
     fn suggest(&mut self) {
+        if let Some(edit) = &mut self.edit
+            && let Kind::Model(_, models) = &edit.kind
+        {
+            let typed = edit.value().to_lowercase();
+            let words: Vec<&str> = typed.split_whitespace().collect();
+            edit.suggestions = models
+                .iter()
+                .filter(|m| words.iter().all(|w| m.to_lowercase().contains(w)))
+                .take(MODELS)
+                .map(|m| Entry {
+                    title: m.clone(),
+                    url: String::new(),
+                    bookmark: false,
+                })
+                .collect();
+            edit.picked = (!edit.suggestions.is_empty()).then_some(0);
+            return;
+        }
         if let Some(edit) = &mut self.edit
             && matches!(edit.kind, Kind::Address)
         {
@@ -898,6 +1273,7 @@ impl App {
             edit: self.edit.as_ref(),
             hints: self.hints.as_ref(),
             help: self.help,
+            summary: self.visible_summary(),
             download: download.as_deref(),
             downloads: panel.as_deref(),
             eco: self.power.is_eco(),

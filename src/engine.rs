@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::{
+    ai::{Config, Source},
     block::Blocker,
     downloads::{self, Download},
     firefox,
@@ -63,6 +64,13 @@ pub enum Request {
     /// Quais campos foram preenchidos: (usuário, senha).
     LoginFilled(Option<(bool, bool)>),
     Notice(String),
+    /// Resultados lidos da página de busca.
+    Results {
+        tab: u64,
+        sources: Vec<Source>,
+    },
+    /// Resposta à consulta de modelos do serviço de IA.
+    Models(Box<Config>, Result<Vec<String>, String>),
 }
 
 /// Algo clicável: canto superior esquerdo (para o rótulo) e ponto do clique.
@@ -116,7 +124,7 @@ impl Shared {
         wake(WAKE_REDRAW);
     }
 
-    fn request(&self, request: Request) {
+    pub fn request(&self, request: Request) {
         self.requests.lock().unwrap().push(request);
         wake(WAKE_REDRAW);
     }
@@ -235,6 +243,13 @@ impl Shared {
         }
     }
 
+    /// Lê os resultados da busca aberta; chegam como `Request::Results`.
+    pub fn read_results(&self) {
+        if let Some(host) = self.host() {
+            evaluate(&host, RESULTS_MESSAGE, include_str!("results.js"));
+        }
+    }
+
     pub fn read_login(&self, origin: &str) {
         self.login_script(LOGIN_READ_MESSAGE, "ler", origin, "", "");
     }
@@ -309,13 +324,14 @@ const HINTS_MESSAGE: i32 = 1;
 const NAMES_MESSAGE: i32 = 2;
 const LOGIN_READ_MESSAGE: i32 = 3;
 const LOGIN_FILL_MESSAGE: i32 = 4;
+const RESULTS_MESSAGE: i32 = 5;
 
 /// Executa um script na página; o resultado volta pelo `NittyDevTools`.
 fn evaluate(host: &BrowserHost, id: i32, script: &str) {
     let message = serde_json::json!({
         "id": id,
         "method": "Runtime.evaluate",
-        "params": { "expression": script, "returnByValue": true }
+        "params": { "expression": script, "returnByValue": true, "awaitPromise": true }
     });
     host.send_dev_tools_message(Some(message.to_string().as_bytes()));
 }
@@ -816,6 +832,14 @@ wrap_dev_tools_message_observer! {
                     tab: self.tab,
                     login: serde_json::from_value(value.clone()).ok(),
                 }),
+                RESULTS_MESSAGE => {
+                    let list: Vec<(String, String, String)> =
+                        serde_json::from_value(value.clone()).unwrap_or_default();
+                    self.shared.request(Request::Results {
+                        tab: self.tab,
+                        sources: list.into_iter().map(|(t, u, s)| Source(t, u, s)).collect(),
+                    });
+                }
                 LOGIN_FILL_MESSAGE => self.shared.request(Request::LoginFilled(
                     serde_json::from_value(value.clone()).ok(),
                 )),

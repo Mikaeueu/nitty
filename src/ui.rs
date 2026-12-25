@@ -1,7 +1,9 @@
 //! Desenho da interface em texto: abas, endereço, sugestões, dicas e ajuda.
 
 use crate::{
-    app::{Edit, Hints},
+    ai::Source,
+    app::{Edit, Hints, Summary},
+    block,
     engine::Page,
     term::{BAR_ROWS, Size},
 };
@@ -27,6 +29,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("Alt+1..9", "ir para a aba"),
     ("H L", "voltar / avançar"),
     ("r", "recarregar"),
+    ("s", "busca resumida por IA (Ctrl+S em um campo)"),
+    ("I", "configurar a IA: serviço, chave e modelo"),
     ("b", "favoritar ou desfavoritar"),
     ("p / P", "preencher login / salvar o login digitado"),
     ("Ctrl+P Alt+P", "o mesmo, com o cursor em um campo"),
@@ -51,6 +55,7 @@ pub struct View<'a> {
     pub edit: Option<&'a Edit>,
     pub hints: Option<&'a Hints>,
     pub help: bool,
+    pub summary: Option<&'a Summary>,
     /// Download em andamento.
     pub download: Option<&'a str>,
     /// Painel de downloads aberto: (nome, situação).
@@ -119,11 +124,11 @@ pub fn bars(v: &View) -> String {
 fn edit_line(edit: &Edit, cols: usize) -> String {
     let label = edit.label();
     if edit.is_secret() {
-        let dots = "•".repeat(edit.text.len().min(cols.saturating_sub(width(label) + 1)));
-        let rest = cols.saturating_sub(width(label) + width(&dots) + 1);
+        let dots = "•".repeat(edit.text.len().min(cols.saturating_sub(width(&label) + 1)));
+        let rest = cols.saturating_sub(width(&label) + width(&dots) + 1);
         return format!("{label}{dots}{CURSOR} {BAR}{}", " ".repeat(rest));
     }
-    let room = cols.saturating_sub(width(label) + 1);
+    let room = cols.saturating_sub(width(&label) + 1);
     // Em textos longos, mostra o trecho que termina no cursor.
     let mut start = edit.cursor;
     let mut used = 0;
@@ -139,7 +144,7 @@ fn edit_line(edit: &Edit, cols: usize) -> String {
     let at = edit.text.get(edit.cursor).copied().unwrap_or(' ');
     let after: String = edit.text.iter().skip(edit.cursor + 1).collect();
     let before = clean(&before);
-    let rest = cols.saturating_sub(width(label) + width(&before) + at.width().unwrap_or(1));
+    let rest = cols.saturating_sub(width(&label) + width(&before) + at.width().unwrap_or(1));
     format!("{label}{before}{CURSOR}{at}{BAR}{}", fit(&after, rest))
 }
 
@@ -192,6 +197,20 @@ pub fn overlay(v: &View) -> String {
                 fit(state, cols - half),
             ));
         }
+    } else if let Some(summary) = v.summary.filter(|_| !v.help) {
+        let cols = summary_width(cols);
+        for (i, (line, source)) in summary_lines(summary, v.size).iter().enumerate() {
+            let style = if i == 0 || source.is_some() {
+                PICKED
+            } else {
+                PANEL
+            };
+            out.push_str(&format!(
+                "\x1b[{};1H{style}{}{RESET}",
+                i + 1 + BAR_ROWS as usize,
+                fit(line, cols),
+            ));
+        }
     } else if v.help {
         for (i, (keys, what)) in HELP.iter().take(rows).enumerate() {
             out.push_str(&format!(
@@ -203,6 +222,73 @@ pub fn overlay(v: &View) -> String {
         }
     }
     out
+}
+
+fn summary_width(cols: usize) -> usize {
+    cols.min(100)
+}
+
+/// Linhas visíveis do painel do resumo; as das fontes dizem qual abrem.
+pub fn summary_lines(s: &Summary, size: Size) -> Vec<(String, Option<usize>)> {
+    let cols = summary_width(size.cols as usize);
+    let rows = size.rows.saturating_sub(BAR_ROWS) as usize;
+    let answer = s.answer.lock().unwrap();
+    let mut body = vec![(String::new(), None)];
+    let text = answer.text.replace("**", "");
+    body.extend(
+        wrap(&text, cols.saturating_sub(4))
+            .into_iter()
+            .map(|l| (format!("  {l}"), None)),
+    );
+    if let Some(error) = &answer.error {
+        body.extend(
+            wrap(&format!("✗ {error}"), cols.saturating_sub(4))
+                .into_iter()
+                .map(|l| (format!("  {l}"), None)),
+        );
+    } else if !answer.done {
+        body.push(("  ...".into(), None));
+    }
+    body.push((String::new(), None));
+    for (i, Source(title, url, _)) in s.sources.iter().enumerate() {
+        let host = block::host(url);
+        body.push((format!("  {} {host} · {title}", i + 1), Some(i)));
+    }
+    let room = rows.saturating_sub(2).max(1);
+    let scroll = s.scroll.get().min(body.len().saturating_sub(room));
+    s.scroll.set(scroll);
+    let title = format!(" {} · {}", s.query, s.model);
+    let help = " número abre a fonte, j k rolam, Esc fecha".to_owned();
+    std::iter::once((title, None))
+        .chain(body.into_iter().skip(scroll).take(room))
+        .chain([(help, None)])
+        .take(rows)
+        .collect()
+}
+
+/// Quebra em linhas por palavras; as maiores que a linha são cortadas.
+fn wrap(text: &str, cols: usize) -> Vec<String> {
+    let cols = cols.max(2);
+    let mut lines = vec![];
+    for paragraph in text.trim().lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && width(&line) + 1 + width(word) > cols {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            for c in word.chars() {
+                if width(&line) + c.width().unwrap_or(0) > cols {
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push(c);
+            }
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 fn width(text: &str) -> usize {
@@ -244,6 +330,18 @@ mod tests {
         let out = fit("a\x1b]0;x\x07b\u{9b}c", 10);
         assert!(!out.chars().any(char::is_control));
         assert_eq!(fit("日本語", 5), "日本 ");
+    }
+
+    #[test]
+    fn wrapping() {
+        assert_eq!(
+            wrap("um dois três\n\nquatro", 8),
+            ["um dois", "três", "", "quatro"]
+        );
+        assert_eq!(wrap("a abcdefghij", 4), ["a", "abcd", "efgh", "ij"]);
+        // Japonês não usa espaços e ocupa duas colunas por letra.
+        assert_eq!(wrap("日本語", 5), ["日本", "語"]);
+        assert!(wrap("", 5).is_empty());
     }
 
     #[test]

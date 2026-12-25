@@ -1,5 +1,6 @@
 //! Nitty: navegador web dentro do terminal kitty.
 
+mod ai;
 mod app;
 mod bench;
 mod block;
@@ -16,6 +17,7 @@ mod ui;
 mod url;
 mod vault;
 
+use ai::Settings;
 use app::App;
 use block::Blocker;
 use engine::{Engine, Shared};
@@ -154,6 +156,7 @@ fn run(
         store,
         Vault::new(data.join("cofre")),
         power,
+        Settings::new(data.join("ia.json")),
     );
     let report = event_loop(&mut term, &mut app, seconds)?;
     shared.screen.lock().unwrap().cleanup();
@@ -343,6 +346,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
         }
         app.requests();
         app.poll_power();
+        app.poll_search();
         if let Some(secs) = seconds {
             if bench.is_none() && report.is_none() && started.elapsed() > WARMUP {
                 if let Some(stats) = &mut shared.screen.lock().unwrap().stats {

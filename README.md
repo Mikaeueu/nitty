@@ -49,6 +49,8 @@ nitty --help             # opções
 | `o` / `t` | abrir endereço ou busca / em nova aba |
 | `J` `K` `x` | trocar e fechar abas |
 | `H` `L` `r` | voltar, avançar, recarregar |
+| `s` | busca resumida por IA |
+| `I` | configurar a IA |
 | `b` | favoritar |
 | `D` | downloads |
 | `e` | energia: automático, economia ou desempenho |
@@ -59,6 +61,22 @@ nitty --help             # opções
 | `Ctrl+Q` | sair |
 
 Mouse, rolagem e colar também funcionam.
+
+## Busca resumida por IA
+
+Opcional, com a sua própria chave de API. Tecle `I`, escolha o serviço, cole a
+chave e escolha o modelo. Depois, `s` busca no DuckDuckGo e mostra um resumo com
+as fontes numeradas.
+
+Serviços: Google Gemini, OpenAI, Anthropic Claude, Groq, OpenRouter, Mistral,
+DeepSeek, xAI, Cerebras, Ollama (local, sem chave) e qualquer outro compatível
+com a API da OpenAI.
+
+- O serviço só recebe algo quando você tecla `s`: a pergunta e os títulos, sites
+  e trechos dos resultados. O uso pode ser cobrado pelo serviço.
+- A chave fica em `~/.local/share/nitty/ia.json`, **sem criptografia**, em um
+  arquivo que só o seu usuário lê. `I` também apaga as chaves.
+- Resumos podem conter erros; confira as fontes.
 
 ## Senhas
 
