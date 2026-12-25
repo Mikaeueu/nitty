@@ -11,7 +11,7 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 
 - Linux x86_64
 - kitty (sem tmux)
-- Rust estável
+- Rust estável e SQLite 3 (com arquivos de desenvolvimento)
 - Cerca de 4 GB livres: a primeira compilação baixa o Chromium
 
 ## Instalar
@@ -29,8 +29,23 @@ ln -s "$PWD/target/release/nitty" ~/.local/bin/nitty
 nitty                    # página inicial
 nitty wikipedia.org      # endereço
 nitty receita de pão     # busca no DuckDuckGo
-nitty --help             # teclas e opções
+nitty --importar-firefox # favoritos, histórico e cookies
+nitty --help             # opções
 ```
+
+| Tecla | Ação |
+|---|---|
+| `f` / `F` | clicar em link / abrir em nova aba |
+| `j` `k` `d` `u` `gg` `G` | rolar |
+| `o` / `t` | abrir endereço ou busca / em nova aba |
+| `J` `K` `x` | trocar e fechar abas |
+| `H` `L` `r` | voltar, avançar, recarregar |
+| `b` | favoritar |
+| `i` | enviar todas as teclas à página |
+| `?` | lista completa |
+| `Ctrl+Q` | sair |
+
+Mouse, rolagem e colar também funcionam.
 
 ## Limites conhecidos
 

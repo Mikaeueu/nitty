@@ -35,6 +35,7 @@ pub enum Event {
         id: u32,
         message: String,
     },
+    Paste(String),
 }
 
 #[derive(Default)]
@@ -58,18 +59,36 @@ impl Parser {
         }
         self.buf.drain(..pos);
         // Lixo sem fim de sequência não pode crescer para sempre.
-        if self.buf.len() > 1 << 16 {
+        let limit = if self.buf.starts_with(PASTE) {
+            1 << 24
+        } else {
+            1 << 16
+        };
+        if self.buf.len() > limit {
             self.buf.clear();
         }
         events
     }
 }
 
+const PASTE: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 fn step(b: &[u8]) -> Option<(usize, Option<Event>)> {
     if b[0] != 0x1b {
         return Some((1, None)); // com o teclado do kitty, tudo chega como escape
     }
     match b.get(1)? {
+        b'[' if b.starts_with(PASTE) => {
+            let len = b[PASTE.len()..]
+                .windows(PASTE_END.len())
+                .position(|w| w == PASTE_END)?;
+            let text = String::from_utf8_lossy(&b[PASTE.len()..PASTE.len() + len]);
+            Some((
+                PASTE.len() + len + PASTE_END.len(),
+                Some(Event::Paste(text.into_owned())),
+            ))
+        }
         b'[' => {
             let end = 2 + b[2..].iter().position(|c| (0x40..=0x7e).contains(c))?;
             let body = std::str::from_utf8(&b[2..end]).unwrap_or("");
@@ -246,6 +265,13 @@ mod tests {
                 message: "OK".into()
             }]
         );
+    }
+
+    #[test]
+    fn paste_keeps_escapes_as_text() {
+        let mut p = Parser::default();
+        assert!(p.feed(b"\x1b[200~a\x1b[Ab").is_empty());
+        assert_eq!(p.feed(b"c\x1b[201~"), [Event::Paste("a\x1b[Abc".into())]);
     }
 
     #[test]

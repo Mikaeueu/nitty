@@ -16,4 +16,7 @@ Acer Nitro V15 (i5-13420H, Intel UHD), kitty 0.50, área de 1848x950, página
 de teste estavam em uma área de trabalho oculta, então isto não mede o que o
 monitor de fato exibiu.
 
+O notebook provavelmente estava na bateria, em perfil de economia (confirmado
+pouco depois das medições). Falta repetir na tomada e com a janela visível.
+
 Repetir: `nitty --bench 10 bench/anim.html`

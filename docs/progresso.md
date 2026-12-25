@@ -2,11 +2,11 @@
 
 - [x] **Fase 0, prova de conceito:** página no kitty, medições
 - [x] **Fase 1, navegação:** cliques, rolagem, digitação com acentos, redimensionar
-- [ ] **Fase 2, interface**
-  - [ ] barra de endereço
-  - [ ] abas
-  - [ ] navegação por teclado (letras sobre os links)
-  - [ ] importar do Firefox: favoritos, histórico e cookies
+- [x] **Fase 2, interface**
+  - [x] barra de endereço
+  - [x] abas
+  - [x] navegação por teclado (letras sobre os links)
+  - [x] importar do Firefox: favoritos, histórico e cookies
 - [ ] **Fase 3, mídia:** mpv para H.264, menus `<select>`
 - [ ] **Fase 4, uso diário:** downloads, cofre de senhas, bloqueio de anúncios
 - [ ] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
@@ -18,3 +18,9 @@
 - Fase 0 concluída com CEF 158.
 - Corrigidos: restos da barra ao redimensionar; "ã" e "ç" que sumiam.
 - O YouTube abriu, mas pediu login em perfil novo.
+- Fase 2: abas, barra de endereço com sugestões, dicas de links, favoritos e
+  importação do Firefox.
+- O CEF só avisa que um campo de texto ganhou foco quando há clique. Em campos
+  com foco automático, letras viravam comandos. Passamos a ouvir o foco no
+  processo da página.
+- SQLite do sistema no lugar do embutido: a compilação ficou bem mais curta.

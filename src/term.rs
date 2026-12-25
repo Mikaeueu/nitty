@@ -14,13 +14,15 @@ use std::{
 };
 
 /// Tela alternativa, sem cursor, mouse em pixels (1003+1006+1016) e teclado
-/// completo do kitty (27 = desambiguar + soltar tecla + tudo como escape + texto).
-const ENTER: &[u8] = b"\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[>27u";
+/// completo do kitty (27 = desambiguar + soltar tecla + tudo como escape + texto)
+/// e colagem delimitada (2004).
+const ENTER: &[u8] =
+    b"\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?2004h\x1b[>27u";
 const LEAVE: &[u8] =
-    b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+    b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
 
-/// Linhas ocupadas pela barra no topo.
-pub const BAR_ROWS: u32 = 1;
+/// Linhas no topo: abas e endereço.
+pub const BAR_ROWS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {

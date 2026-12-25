@@ -15,6 +15,9 @@ use std::{
 
 const MAX_IN_FLIGHT: usize = 2;
 const ACK_TIMEOUT: Duration = Duration::from_secs(1);
+/// Abaixo deste limite o kitty desenha o fundo colorido do texto por cima da
+/// imagem; é o que permite dicas e sugestões sobre a página.
+const Z: i32 = i32::MIN / 2 - 1;
 const IMAGE_IDS: [u32; 4] = [7001, 7002, 7003, 7004];
 
 struct Frame {
@@ -145,7 +148,7 @@ impl Screen {
         self.next_id = (self.next_id + 1) % IMAGE_IDS.len();
         // Atualização sincronizada: o quadro novo entra e o velho sai juntos.
         let mut cmd = format!(
-            "\x1b[?2026h\x1b[{};1H\x1b_Ga=T,f=32,t=s,s={},v={},i={id},p=1,C=1,z=-1;{}\x1b\\",
+            "\x1b[?2026h\x1b[{};1H\x1b_Ga=T,f=32,t=s,s={},v={},i={id},p=1,C=1,z={Z};{}\x1b\\",
             BAR_ROWS + 1,
             frame.width,
             frame.height,
