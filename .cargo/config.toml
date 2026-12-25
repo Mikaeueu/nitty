@@ -1,0 +1,4 @@
+[env]
+# O Chromium (CEF) é baixado uma única vez para .cef/, fora de target/,
+# e por isso sobrevive a `cargo clean`.
+CEF_PATH = { value = ".cef", relative = true }

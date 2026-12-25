@@ -1,0 +1,8 @@
+/target
+/.cef
+
+# Nunca publicar dados de navegação
+*.sqlite
+*.sqlite-*
+*.log
+/profile

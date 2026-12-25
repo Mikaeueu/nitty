@@ -1,0 +1,45 @@
+# Nitty
+
+Navegador web que roda **dentro do terminal** [kitty](https://sw.kovidgoyal.net/kitty/).
+Imagens, GIFs e vídeos aparecem em pixels de verdade, não em caracteres coloridos.
+
+Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF) como motor.
+
+> Em desenvolvimento inicial. Veja o [progresso](docs/progresso.md).
+
+## Requisitos
+
+- Linux x86_64
+- kitty (sem tmux)
+- Rust estável
+- Cerca de 4 GB livres: a primeira compilação baixa o Chromium
+
+## Instalar
+
+```sh
+git clone https://github.com/Mikaeueu/nitty
+cd nitty
+cargo build --release
+ln -s "$PWD/target/release/nitty" ~/.local/bin/nitty
+```
+
+## Usar
+
+```sh
+nitty                    # página inicial
+nitty wikipedia.org      # endereço
+nitty receita de pão     # busca no DuckDuckGo
+nitty --help             # teclas e opções
+```
+
+## Limites conhecidos
+
+- H.264 e AAC não tocam: as compilações públicas do CEF não trazem esses codecs.
+- Sites com DRM (Netflix e similares) não devem funcionar.
+
+## Documentação
+
+- [Estudo: navegadores de terminal](docs/estudo-navegadores.md)
+- [Arquitetura](docs/arquitetura.md)
+- [Medições](docs/medicoes.md)
+- [Progresso](docs/progresso.md)

@@ -1,0 +1,16 @@
+[package]
+name = "nitty"
+version = "0.1.0"
+edition = "2024"
+description = "Navegador web dentro do terminal kitty, feito para o Acer Nitro V15"
+
+[dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+libc = "0.2"
+unicode-width = "0.2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

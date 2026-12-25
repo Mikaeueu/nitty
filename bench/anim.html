@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Nitty: animação</title>
+<style>body{margin:0;overflow:hidden;background:#111}#m{position:fixed;left:0;top:0;width:40px;height:40px;background:#f00;z-index:9}canvas{display:block}</style>
+<div id="m"></div><canvas id="c"></canvas><script>
+// Tela inteira redesenhada a cada quadro; o quadrado muda de cor a cada clique.
+const c=document.getElementById('c'),g=c.getContext('2d'),m=document.getElementById('m');let on=0;
+const fit=()=>{c.width=innerWidth;c.height=innerHeight};fit();onresize=fit;
+onmousedown=()=>{on^=1;m.style.background=on?'#00f':'#f00'};
+(function draw(t){const w=c.width,h=c.height;g.fillStyle=`hsl(${t/20%360} 50% 15%)`;g.fillRect(0,0,w,h);
+for(let i=0;i<60;i++){g.fillStyle=`hsl(${i*6} 80% 60%)`;g.beginPath();g.arc(w/2+Math.cos(t/900+i)*w/2.3*(i/60),h/2+Math.sin(t/700+i)*h/2.3*(i/60),18,0,7);g.fill()}
+g.fillStyle='#fff';g.font='32px sans-serif';g.fillText('Nitty '+(t/1000).toFixed(1)+' s — ação, coração, você',60,60);requestAnimationFrame(draw)})(0);
+</script>
