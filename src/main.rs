@@ -4,6 +4,7 @@ mod ai;
 mod app;
 mod bench;
 mod block;
+mod clipboard;
 mod downloads;
 mod engine;
 mod firefox;

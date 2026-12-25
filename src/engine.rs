@@ -64,6 +64,11 @@ pub enum Request {
     /// Quais campos foram preenchidos: (usuário, senha).
     LoginFilled(Option<(bool, bool)>),
     Notice(String),
+    /// A página copiou um texto.
+    Copied {
+        tab: u64,
+        text: String,
+    },
     /// Resultados lidos da página de busca.
     Results {
         tab: u64,
@@ -368,10 +373,76 @@ fn client(shared: &Arc<Shared>, tab: u64) -> Client {
 /// Mensagem do processo da página: "o foco está (ou não) em um campo de texto".
 const FOCUS_MESSAGE: &str = "nitty-foco";
 
+const COPY_MESSAGE: &str = "nitty-copia";
+/// Acima disto, o texto copiado é ignorado.
+const COPY_LIMIT: usize = 8 << 20;
+
+wrap_v8_handler! {
+    struct NittyCopy;
+
+    impl V8Handler {
+        /// Função que `copy.js` recebe para entregar o texto copiado.
+        fn execute(
+            &self,
+            _name: Option<&CefString>,
+            _object: Option<&mut V8Value>,
+            arguments: Option<&[Option<V8Value>]>,
+            _retval: Option<&mut Option<V8Value>>,
+            _exception: Option<&mut CefString>,
+        ) -> c_int {
+            let text = arguments
+                .and_then(|a| a.first()?.as_ref())
+                .filter(|v| v.is_string() == 1)
+                .map(|v| CefString::from(&v.string_value()).to_string());
+            if let Some(text) = text.filter(|t| t.len() <= COPY_LIMIT)
+                && let Some(frame) = v8_context_get_current_context().and_then(|c| c.frame())
+                && let Some(mut message) = process_message_create(Some(&COPY_MESSAGE.into()))
+                && let Some(args) = message.argument_list()
+            {
+                args.set_string(0, Some(&text.as_str().into()));
+                frame.send_process_message(ProcessId::BROWSER, Some(&mut message));
+            }
+            1
+        }
+    }
+}
+
 wrap_render_process_handler! {
     struct NittyRenderer;
 
     impl RenderProcessHandler {
+        /// Vale para todos os quadros da página. A função fica só dentro do
+        /// nosso script: a página não a alcança diretamente.
+        fn on_context_created(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            context: Option<&mut V8Context>,
+        ) {
+            let Some(context) = context else { return };
+            let code = include_str!("copy.js");
+            let mut install = None;
+            // Sem `error`, o CEF recusa a chamada em silêncio.
+            let mut error = None;
+            context.eval(
+                Some(&code.into()),
+                None,
+                0,
+                Some(&mut install),
+                Some(&mut error),
+            );
+            if install.is_none() {
+                eprintln!("copiar: o script não pôde ser instalado");
+            }
+            let report = v8_value_create_function(
+                Some(&"nitty".into()),
+                Some(&mut NittyCopy::new()),
+            );
+            if let Some(install) = install {
+                install.execute_function(None, Some(&[report]));
+            }
+        }
+
         /// Roda dentro do processo da página. Vale também para campos que já
         /// abrem focados e para os que estão em iframes.
         fn on_focused_node_changed(
@@ -915,11 +986,18 @@ wrap_client! {
             message: Option<&mut ProcessMessage>,
         ) -> c_int {
             let Some(message) = message else { return 0 };
-            if CefString::from(&message.name()).to_string() != FOCUS_MESSAGE {
-                return 0;
+            let Some(args) = message.argument_list() else { return 0 };
+            match CefString::from(&message.name()).to_string().as_str() {
+                FOCUS_MESSAGE => {
+                    let editable = args.bool(0) == 1;
+                    self.shared.update(self.tab, |p| p.editable = editable);
+                }
+                COPY_MESSAGE => self.shared.request(Request::Copied {
+                    tab: self.tab,
+                    text: CefString::from(&args.string(0)).to_string(),
+                }),
+                _ => return 0,
             }
-            let editable = message.argument_list().is_some_and(|a| a.bool(0) == 1);
-            self.shared.update(self.tab, |p| p.editable = editable);
             1
         }
 

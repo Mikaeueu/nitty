@@ -109,3 +109,12 @@ modo até fechar; `NITTY_FPS` fixa o ritmo.
 - A resposta é tratada como texto: sem caracteres de controle e sem links
   próprios. As fontes são sempre as da página de busca.
 - Fechar o painel ou sair da busca interrompe a resposta.
+
+## Copiar e colar
+
+No Wayland, só a janela em foco acessa a área de transferência, e o Chromium
+roda sem janela. Um script em cada quadro (`copy.js`) entrega o texto copiado ao
+Nitty, que usa `wl-copy` ou `xclip`; colar faz o caminho inverso.
+
+- A página só copia até 5 segundos depois de uma ação do usuário nela.
+- Campos de senha não são copiados. Só texto; imagens ainda não.

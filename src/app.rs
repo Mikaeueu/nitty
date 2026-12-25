@@ -5,7 +5,7 @@
 
 use crate::{
     ai::{self, Config, PROVIDERS, Settings, Source},
-    block,
+    block, clipboard,
     downloads::State,
     engine::{self, Mouse, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
@@ -21,7 +21,6 @@ use std::{
     cell::Cell,
     collections::HashSet,
     io,
-    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -32,6 +31,7 @@ use zeroize::Zeroizing;
 
 const SUGGESTIONS: usize = 10;
 const MODELS: usize = 15;
+const COPY_WINDOW: Duration = Duration::from_secs(5);
 
 mod vk {
     pub const BACKSPACE: i32 = 0x08;
@@ -180,21 +180,6 @@ impl Hints {
     }
 }
 
-/// Texto da área de transferência. O kitty só entrega o Ctrl+Shift+V; o
-/// Ctrl+V chega como tecla comum.
-fn clipboard() -> Option<Zeroizing<String>> {
-    // `timeout`: o programa dono do texto pode não responder.
-    let mut command = Command::new("timeout");
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        command.args(["2", "wl-paste", "--no-newline", "--type", "text"]);
-    } else {
-        command.args(["2", "xclip", "-selection", "clipboard", "-o"]);
-    }
-    let out = command.stdin(Stdio::null()).output().ok()?;
-    let text = Zeroizing::new(String::from_utf8(out.stdout).ok()?);
-    (out.status.success() && !text.is_empty()).then_some(text)
-}
-
 /// Rótulos do mesmo tamanho, com as teclas mais fáceis primeiro.
 fn labels(count: usize) -> Vec<String> {
     const KEYS: &[u8] = b"fjdkslaghrueiwovnc";
@@ -236,6 +221,8 @@ pub struct App {
     summary: Option<Summary>,
     /// Busca a resumir assim que a página abrir: aba, pergunta e início.
     searching: Option<(u64, String, Instant)>,
+    /// Última ação do usuário na página. Sem uma recente, ela não copia nada.
+    touched: Instant,
     show_downloads: bool,
     /// Já avisou que sair interrompe downloads.
     quit_warned: Option<Instant>,
@@ -271,6 +258,7 @@ impl App {
             settings,
             summary: None,
             searching: None,
+            touched: Instant::now(),
             show_downloads: false,
             quit_warned: None,
             drawn: Default::default(),
@@ -316,6 +304,17 @@ impl App {
                     }
                 }
                 Request::Notice(text) => self.notify(text),
+                Request::Copied { tab, text } => {
+                    if tab == self.shared.active() && self.touched.elapsed() < COPY_WINDOW {
+                        let shared = self.shared.clone();
+                        std::thread::spawn(move || {
+                            shared.request(Request::Notice(match clipboard::write(&text) {
+                                Ok(()) => "copiado".into(),
+                                Err(e) => format!("não foi possível copiar: {e}"),
+                            }));
+                        });
+                    }
+                }
                 Request::Results { tab, sources } => self.summarize(tab, sources),
                 Request::Models(config, models) => match models {
                     // Não atropela o que o usuário estiver digitando agora.
@@ -853,6 +852,9 @@ impl App {
             }
             return;
         }
+        if !motion {
+            self.touched = Instant::now();
+        }
         if let Some(host) = self.shared.host() {
             let y = y - (BAR_ROWS * self.size.cell_h) as i32;
             self.mouse.send(&host, button, (x, y), mods, motion, up);
@@ -926,6 +928,7 @@ impl App {
         const W: i32 = vk::key(b'W');
         const P: i32 = vk::key(b'P');
         const S: i32 = vk::key(b'S');
+        const V: i32 = vk::key(b'V');
         if (key, mods) == (Q, CTRL) {
             return kind == KeyKind::Press && self.confirm_quit();
         }
@@ -940,6 +943,11 @@ impl App {
             (P, CTRL) => self.with_vault(After::Fill),
             (P, ALT) => self.save_login(),
             (S, CTRL) => self.ask(),
+            // Sem texto copiado (uma imagem, por exemplo), a página decide.
+            (V, CTRL) if self.shared.page().editable => match clipboard::read() {
+                Some(text) => self.paste(&text),
+                None => self.forward(key, mods, kind, text),
+            },
             (vk::TAB, CTRL) => self.move_tab(1),
             (vk::LEFT, ALT) => self.browser(|b| b.go_back()),
             (vk::RIGHT, ALT) => self.browser(|b| b.go_forward()),
@@ -995,6 +1003,7 @@ impl App {
     }
 
     fn forward(&mut self, key: i32, mods: u32, kind: KeyKind, text: &str) {
+        self.touched = Instant::now();
         if let Some(host) = self.shared.host() {
             engine::send_key(&host, key, mods, kind, text);
             if key != 0 {
@@ -1108,6 +1117,7 @@ impl App {
         self.hints = None;
         if let (Some(t), Some(host)) = (found, self.shared.host()) {
             // Clique de verdade: a página o trata como ação do usuário.
+            self.touched = Instant::now();
             let mods = if new_tab { CTRL } else { 0 };
             self.mouse.send(&host, 0, (t.x, t.y), mods, true, false);
             self.mouse.send(&host, 0, (t.x, t.y), mods, false, false);
@@ -1161,11 +1171,11 @@ impl App {
 
     fn edit_key(&mut self, key: i32, mods: u32, text: &str) {
         if key == vk::key(b'V') && mods & CTRL != 0 {
-            match clipboard() {
+            match clipboard::read() {
                 Some(text) => self.paste(&text),
                 None => {
                     self.edit = None;
-                    self.notify("nada para colar; tente Ctrl+Shift+V");
+                    self.notify("nada para colar: copie o texto primeiro");
                 }
             }
             return;

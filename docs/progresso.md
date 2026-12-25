@@ -40,3 +40,5 @@
 - Fase 6: `I` configura o serviço de IA e `s` resume a busca. Testado com um
   serviço falso; falta testar com serviços reais.
 - `Ctrl+V` não colava nos campos do Nitty, só `Ctrl+Shift+V`. Corrigido.
+- O que era copiado dentro do Nitty ficava preso no Chromium, que não tem
+  janela. `Ctrl+C`, `Ctrl+X` e os botões "Copiar" agora chegam ao sistema.
