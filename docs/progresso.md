@@ -7,7 +7,7 @@
   - [x] abas
   - [x] navegação por teclado (letras sobre os links)
   - [x] importar do Firefox: favoritos, histórico e cookies
-- [ ] **Fase 3, mídia:** mpv para H.264, menus `<select>`
+- [x] **Fase 3, mídia:** H.264 e AAC na própria página, som, menus `<select>`
 - [ ] **Fase 4, uso diário:** downloads, cofre de senhas, bloqueio de anúncios
 - [ ] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
 - [ ] **Ideia:** buscas sintetizadas por IA (local ou por API)
@@ -24,3 +24,8 @@
   com foco automático, letras viravam comandos. Passamos a ouvir o foco no
   processo da página.
 - SQLite do sistema no lugar do embutido: a compilação ficou bem mais curta.
+- Fase 3: o CEF empacotado pelo Arch traz H.264 e AAC; o mpv deixou de ser
+  necessário. O motor caiu de 1,5 GB para 290 MB.
+- Som verificado gravando uma saída virtual: tom de 880 Hz de um MP4/AAC.
+- Menus `<select>` são desenhados sobre a página.
+- Bug evitado por teste: menu fora da borda derrubava o programa.

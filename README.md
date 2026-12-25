@@ -12,16 +12,22 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 - Linux x86_64
 - kitty (sem tmux)
 - Rust estável e SQLite 3 (com arquivos de desenvolvimento)
-- Cerca de 4 GB livres: a primeira compilação baixa o Chromium
+- Arch Linux, para vídeos H.264 (ver abaixo)
+- Cerca de 1 GB livre
 
 ## Instalar
 
 ```sh
 git clone https://github.com/Mikaeueu/nitty
 cd nitty
+scripts/baixar-cef.sh   # Chromium com H.264 e AAC, assinado pelo Arch
 cargo build --release
 ln -s "$PWD/target/release/nitty" ~/.local/bin/nitty
 ```
+
+O script não instala nada no sistema: tudo fica em `.cef/`. Sem ele, a compilação
+baixa o CEF público, que funciona em outras distribuições, mas não toca H.264
+nem AAC e ocupa cerca de 4 GB.
 
 ## Usar
 
@@ -49,7 +55,8 @@ Mouse, rolagem e colar também funcionam.
 
 ## Limites conhecidos
 
-- H.264 e AAC não tocam: as compilações públicas do CEF não trazem esses codecs.
+- Downloads ainda não funcionam.
+- As dicas de links (`f`) não alcançam iframes.
 - Sites com DRM (Netflix e similares) não devem funcionar.
 
 ## Documentação

@@ -39,6 +39,16 @@ teclado/mouse → kitty → input.rs → main.rs → engine.rs → Chromium (CEF
 - **Pop-ups:** viram abas; sem clique do usuário, são bloqueados.
 - **Dados:** `~/.local/share/nitty`, acessível só pelo próprio usuário.
 
+## Chromium usado
+
+`scripts/baixar-cef.sh` baixa o pacote `cef` do arquivo do Arch, confere a
+assinatura e o deixa em `.cef/`. O binário procura as bibliotecas ao seu lado
+(`DT_RPATH`), então nada é instalado no sistema.
+
+**Atenção:** a versão é fixa. Correções de segurança do Chromium só chegam ao
+atualizar a versão no script e do crate `cef`. Alternativa futura: usar o pacote
+do sistema, que o pacman mantém atualizado.
+
 ## Importação do Firefox
 
 - Só leitura: os bancos são copiados para uma pasta privada em memória, que é

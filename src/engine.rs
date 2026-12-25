@@ -133,6 +133,7 @@ impl Shared {
 
     pub fn select(&self, tab: u64) {
         self.active.store(tab, Ordering::SeqCst);
+        self.screen.lock().unwrap().popup_show(false);
         for (id, host) in self.hosts() {
             let on = id == tab;
             host.was_hidden(!on as c_int);
@@ -336,6 +337,25 @@ wrap_render_handler! {
             }
         }
 
+        fn on_popup_show(&self, browser: Option<&mut Browser>, show: c_int) {
+            if self.shared.active() != self.tab {
+                return;
+            }
+            self.shared.screen.lock().unwrap().popup_show(show == 1);
+            // Pede a página de novo: para pôr o menu por cima ou apagá-lo.
+            if let Some(host) = browser.and_then(|b| b.host()) {
+                host.invalidate(PaintElementType::VIEW);
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(r) = rect
+                && self.shared.active() == self.tab
+            {
+                self.shared.screen.lock().unwrap().popup_move(r.x, r.y);
+            }
+        }
+
         fn on_paint(
             &self,
             _browser: Option<&mut Browser>,
@@ -345,22 +365,24 @@ wrap_render_handler! {
             width: c_int,
             height: c_int,
         ) {
-            if self.shared.active() != self.tab {
-                return;
-            }
-            if type_ != PaintElementType::VIEW || buffer.is_null() || width <= 0 || height <= 0 {
-                return;
-            }
-            // Quadro atrasado, ainda no tamanho anterior da janela.
-            if *self.shared.size.lock().unwrap() != (width as u32, height as u32) {
+            if self.shared.active() != self.tab || buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
             // SAFETY: o CEF garante width*height*4 bytes, alinhados, durante a chamada.
             let pixels = unsafe {
                 std::slice::from_raw_parts(buffer.cast::<u32>(), width as usize * height as usize)
             };
+            let (width, height) = (width as u32, height as u32);
+            let size = *self.shared.size.lock().unwrap();
             let mut screen = self.shared.screen.lock().unwrap();
-            if let Err(e) = screen.paint(pixels, width as u32, height as u32) {
+            let result = if type_ == PaintElementType::POPUP {
+                screen.popup_paint(pixels, width)
+            } else if size == (width, height) {
+                screen.paint(pixels, width, height)
+            } else {
+                Ok(()) // quadro atrasado, ainda no tamanho anterior da janela
+            };
+            if let Err(e) = result {
                 eprintln!("falha ao enviar quadro: {e}");
             }
         }

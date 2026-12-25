@@ -40,6 +40,15 @@ pub struct Stats {
     pub errors: Vec<String>,
 }
 
+/// Menu de um `<select>`, que o Chromium desenha separado da página.
+#[derive(Default)]
+struct Popup {
+    x: i32,
+    y: i32,
+    width: u32,
+    pixels: Vec<u32>,
+}
+
 pub struct Screen {
     out: File,
     seq: u64,
@@ -53,6 +62,9 @@ pub struct Screen {
     pub stats: Option<Stats>,
     probe: Option<(Instant, u32)>,
     last_marker: u32,
+    popup: Option<Popup>,
+    /// Última página sem o menu; só existe enquanto há um aberto.
+    under_popup: Option<(Vec<u32>, u32, u32)>,
 }
 
 impl Screen {
@@ -69,6 +81,8 @@ impl Screen {
             stats: bench.then(Stats::default),
             probe: None,
             last_marker: 0,
+            popup: None,
+            under_popup: None,
         }
     }
 
@@ -88,8 +102,40 @@ impl Screen {
         self.probe = Some((Instant::now(), self.last_marker));
     }
 
-    /// Recebe um quadro BGRA do motor.
+    pub fn popup_show(&mut self, show: bool) {
+        self.popup = show.then(Popup::default);
+        self.under_popup = None;
+    }
+
+    pub fn popup_move(&mut self, x: i32, y: i32) {
+        if let Some(p) = &mut self.popup {
+            (p.x, p.y) = (x, y);
+        }
+    }
+
+    pub fn popup_paint(&mut self, bgra: &[u32], width: u32) -> io::Result<()> {
+        if let Some(p) = &mut self.popup {
+            p.width = width;
+            p.pixels = bgra.to_vec();
+        }
+        match self.under_popup.take() {
+            Some((page, w, h)) => self.paint(&page, w, h),
+            None => Ok(()),
+        }
+    }
+
+    /// Recebe a página em BGRA e a envia, com o menu aberto por cima.
     pub fn paint(&mut self, bgra: &[u32], width: u32, height: u32) -> io::Result<()> {
+        let Some(popup) = &self.popup else {
+            return self.show(bgra, width, height);
+        };
+        let mut merged = bgra.to_vec();
+        overlay(&mut merged, width, popup);
+        self.under_popup = Some((bgra.to_vec(), width, height));
+        self.show(&merged, width, height)
+    }
+
+    fn show(&mut self, bgra: &[u32], width: u32, height: u32) -> io::Result<()> {
         let painted = Instant::now();
         let marker = bgra
             .get(5 * width as usize + 5)
@@ -202,6 +248,31 @@ impl Screen {
     }
 }
 
+/// Copia o menu sobre a página, cortando o que passar das bordas.
+fn overlay(page: &mut [u32], page_width: u32, popup: &Popup) {
+    if popup.width == 0 || page_width == 0 {
+        return;
+    }
+    let page_width = page_width as i32;
+    let left = popup.x.clamp(0, page_width);
+    let right = (popup.x + popup.width as i32).clamp(left, page_width);
+    if left == right {
+        return;
+    }
+    for (i, line) in popup.pixels.chunks_exact(popup.width as usize).enumerate() {
+        let y = popup.y + i as i32;
+        if y < 0 {
+            continue;
+        }
+        let row = (y * page_width) as usize;
+        let Some(target) = page.get_mut(row + left as usize..row + right as usize) else {
+            break;
+        };
+        let skip = (left - popup.x) as usize;
+        target.copy_from_slice(&line[skip..skip + target.len()]);
+    }
+}
+
 /// Copia o quadro para um objeto novo, trocando BGRA por RGBA opaco.
 fn write_shm(name: &str, bgra: &[u32]) -> io::Result<()> {
     let cname = CString::new(name).unwrap();
@@ -311,6 +382,26 @@ mod tests {
         ] {
             assert_eq!(base64(i.as_bytes()), o);
         }
+    }
+
+    #[test]
+    fn popup_is_clipped_to_the_page() {
+        let popup = |x, y| Popup {
+            x,
+            y,
+            width: 2,
+            pixels: vec![1, 2, 3, 4],
+        };
+        let merged = |x, y| {
+            let mut page = vec![0; 9];
+            overlay(&mut page, 3, &popup(x, y));
+            page
+        };
+        assert_eq!(merged(0, 0), [1, 2, 0, 3, 4, 0, 0, 0, 0]);
+        assert_eq!(merged(2, 2), [0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(merged(-1, -1), [4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(merged(-9, 5), [0; 9]);
+        assert_eq!(merged(9, 0), [0; 9]);
     }
 
     #[test]
