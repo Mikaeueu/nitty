@@ -38,7 +38,7 @@
   instalada, a página e as abas mostram tudo certo.
 - Fase 5: 30 FPS na bateria e 60 na tomada, com troca automática.
 - Fase 6: `I` configura o serviço de IA e `s` resume a busca. Testado com um
-  serviço falso; falta testar com serviços reais.
+  serviço falso e com o Google Gemini (resumo completo em cerca de 2 s).
 - `Ctrl+V` não colava nos campos do Nitty, só `Ctrl+Shift+V`. Corrigido.
 - O que era copiado dentro do Nitty ficava preso no Chromium, que não tem
   janela. `Ctrl+C`, `Ctrl+X` e os botões "Copiar" agora chegam ao sistema.
