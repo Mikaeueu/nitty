@@ -10,6 +10,7 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 ## Requisitos
 
 - Linux x86_64
+- `wl-clipboard` (Wayland) ou `xclip` (X11), para colar com `Ctrl+V`
 - kitty (sem tmux)
 - Rust estável, SQLite 3 (com arquivos de desenvolvimento) e curl
 - Arch Linux, para vídeos H.264 (ver abaixo)

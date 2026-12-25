@@ -21,6 +21,7 @@ use std::{
     cell::Cell,
     collections::HashSet,
     io,
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -177,6 +178,21 @@ impl Hints {
             .iter()
             .filter_map(|(l, t)| Some((l.strip_prefix(&self.typed)?, *t)))
     }
+}
+
+/// Texto da área de transferência. O kitty só entrega o Ctrl+Shift+V; o
+/// Ctrl+V chega como tecla comum.
+fn clipboard() -> Option<Zeroizing<String>> {
+    // `timeout`: o programa dono do texto pode não responder.
+    let mut command = Command::new("timeout");
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        command.args(["2", "wl-paste", "--no-newline", "--type", "text"]);
+    } else {
+        command.args(["2", "xclip", "-selection", "clipboard", "-o"]);
+    }
+    let out = command.stdin(Stdio::null()).output().ok()?;
+    let text = Zeroizing::new(String::from_utf8(out.stdout).ok()?);
+    (out.status.success() && !text.is_empty()).then_some(text)
 }
 
 /// Rótulos do mesmo tamanho, com as teclas mais fáceis primeiro.
@@ -1144,6 +1160,16 @@ impl App {
     }
 
     fn edit_key(&mut self, key: i32, mods: u32, text: &str) {
+        if key == vk::key(b'V') && mods & CTRL != 0 {
+            match clipboard() {
+                Some(text) => self.paste(&text),
+                None => {
+                    self.edit = None;
+                    self.notify("nada para colar; tente Ctrl+Shift+V");
+                }
+            }
+            return;
+        }
         let Some(edit) = &mut self.edit else { return };
         let count = edit.suggestions.len();
         match (key, mods) {

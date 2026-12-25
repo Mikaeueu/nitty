@@ -39,3 +39,4 @@
 - Fase 5: 30 FPS na bateria e 60 na tomada, com troca automática.
 - Fase 6: `I` configura o serviço de IA e `s` resume a busca. Testado com um
   serviço falso; falta testar com serviços reais.
+- `Ctrl+V` não colava nos campos do Nitty, só `Ctrl+Shift+V`. Corrigido.

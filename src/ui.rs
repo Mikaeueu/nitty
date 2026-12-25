@@ -40,6 +40,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("i", "enviar todas as teclas à página (Esc sai)"),
     ("Esc", "sair do campo de texto"),
     ("Ctrl+L Ctrl+T Ctrl+W", "endereço, nova aba, fechar aba"),
+    ("Ctrl+V", "colar nos campos do Nitty"),
     ("Ctrl+Q", "sair do Nitty"),
 ];
 
