@@ -2,6 +2,8 @@
 name = "nitty"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/Mikaeueu/nitty"
 description = "Navegador web dentro do terminal kitty, feito para o Acer Nitro V15"
 
 [dependencies]

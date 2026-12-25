@@ -58,3 +58,7 @@ Mouse, rolagem e colar também funcionam.
 - [Arquitetura](docs/arquitetura.md)
 - [Medições](docs/medicoes.md)
 - [Progresso](docs/progresso.md)
+
+## Licença
+
+[MIT](LICENSE). O Chromium/CEF, baixado na compilação, tem licenças próprias.
