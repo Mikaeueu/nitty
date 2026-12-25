@@ -38,7 +38,7 @@ nem AAC e ocupa cerca de 4 GB.
 nitty                    # página inicial
 nitty wikipedia.org      # endereço
 nitty receita de pão     # busca no DuckDuckGo
-nitty --importar-firefox # favoritos, histórico e cookies
+nitty --importar-firefox # favoritos e cookies
 nitty --importar-senhas  # senhas do Firefox para o cofre
 nitty --help             # opções
 ```
@@ -52,7 +52,9 @@ nitty --help             # opções
 | `H` `L` `r` | voltar, avançar, recarregar |
 | `s` | busca resumida por IA |
 | `I` | configurar a IA |
-| `b` | favoritar |
+| `b` | favoritar a página |
+| `Ctrl+B` | favoritar o endereço que está digitando |
+| `F11` ou `⛶` | tela cheia, sem a barra |
 | `D` | downloads |
 | `e` | energia: automático, economia ou desempenho |
 | `a` | ligar ou desligar o bloqueio de anúncios no site |
@@ -62,6 +64,14 @@ nitty --help             # opções
 | `Ctrl+Q` | sair |
 
 Mouse, rolagem e colar também funcionam.
+
+## Privacidade
+
+- O Nitty não guarda histórico. As sugestões ao digitar vêm só dos favoritos.
+- Ao fechar, apaga o cache, os ícones e o histórico interno do Chromium.
+- Cookies e dados dos sites **ficam**, para manter você conectado às contas; eles
+  revelam sites em que você esteve.
+- Seu provedor de internet e os sites continuam vendo os acessos.
 
 ## Busca resumida por IA
 

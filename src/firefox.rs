@@ -3,7 +3,7 @@
 
 use crate::{
     nss::Nss,
-    store::{Mark, Visit, is_web},
+    store::{Mark, is_web},
     vault::{Login, secure_origin},
 };
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
@@ -30,7 +30,6 @@ pub struct Cookie {
 
 #[derive(Default)]
 pub struct Data {
-    pub history: Vec<Visit>,
     pub bookmarks: Vec<Mark>,
     pub cookies: Vec<Cookie>,
     /// Cookies de contêineres ou particionados, que não têm equivalente aqui.
@@ -166,20 +165,6 @@ pub fn read(profile: &Path) -> Result<Data, Box<dyn Error>> {
     let dir = TempDir::new()?;
     let mut data = Data::default();
     let places = dir.open(profile, "places.sqlite")?;
-    data.history = places
-        .prepare(
-            "SELECT url, coalesce(title, ''), visit_count, coalesce(last_visit_date, 0) / 1000000
-             FROM moz_places WHERE visit_count > 0 AND hidden = 0",
-        )?
-        .query_map([], |r| {
-            Ok(Visit {
-                url: r.get(0)?,
-                title: r.get(1)?,
-                visits: r.get(2)?,
-                last: r.get(3)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
     data.bookmarks = places
         .prepare(
             "SELECT p.url, coalesce(b.title, p.title, ''), coalesce(f.title, '')
@@ -194,7 +179,6 @@ pub fn read(profile: &Path) -> Result<Data, Box<dyn Error>> {
             })
         })?
         .collect::<Result<_, _>>()?;
-    data.history.retain(|v| is_web(&v.url));
     data.bookmarks.retain(|m| is_web(&m.url));
 
     let cookies = dir.open(profile, "cookies.sqlite")?;
@@ -257,7 +241,7 @@ mod tests {
             "CREATE TABLE moz_cookies(name,value,host,path,expiry,isSecure,isHttpOnly,sameSite,originAttributes);
              INSERT INTO moz_cookies VALUES('n','v','.a.b','/',1800000000123,1,0,1,''),('p','v','a.b','/',1,1,0,1,'^x');").unwrap();
         let d = read(&dir.0).unwrap();
-        assert_eq!((d.history.len(), d.history[0].last), (1, 1_700_000_000));
+        assert_eq!(d.bookmarks.len(), 1);
         assert_eq!(
             (
                 d.bookmarks[0].title.as_str(),

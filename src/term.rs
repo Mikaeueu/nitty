@@ -30,6 +30,8 @@ pub struct Size {
     pub rows: u32,
     pub cell_w: u32,
     pub cell_h: u32,
+    /// Linhas ocupadas pela barra; zero em tela cheia.
+    pub bars: u32,
 }
 
 impl Size {
@@ -37,7 +39,7 @@ impl Size {
     pub fn page(&self) -> (u32, u32) {
         (
             (self.cols * self.cell_w).max(1),
-            (self.rows.saturating_sub(BAR_ROWS) * self.cell_h).max(1),
+            (self.rows.saturating_sub(self.bars) * self.cell_h).max(1),
         )
     }
 }
@@ -116,6 +118,7 @@ impl Term {
             rows: ws.ws_row.into(),
             cell_w: (ws.ws_xpixel / ws.ws_col).into(),
             cell_h: (ws.ws_ypixel / ws.ws_row).into(),
+            bars: BAR_ROWS,
         })
     }
 

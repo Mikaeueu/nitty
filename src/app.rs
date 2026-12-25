@@ -10,11 +10,12 @@ use crate::{
     engine::{self, Mouse, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
     power::Power,
-    store::{Entry, Store},
+    store::{Entry, Store, is_web},
     term::{BAR_ROWS, Size, WAKE_REDRAW, wake},
     ui,
     url::{HOME, encode, search_query, to_url},
     vault::{Login, Vault, secure_origin},
+    window::Window,
 };
 use cef::{ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, MouseEvent, Range};
 use std::{
@@ -46,6 +47,7 @@ mod vk {
     pub const DOWN: i32 = 0x28;
     pub const DELETE: i32 = 0x2E;
     pub const F5: i32 = 0x74;
+    pub const F11: i32 = 0x7A;
     pub const fn key(c: u8) -> i32 {
         c as i32
     }
@@ -218,6 +220,9 @@ pub struct App {
     vault: Vault,
     power: Power,
     settings: Settings,
+    pub window: Window,
+    /// Barra escondida a pedido do usuário.
+    immersive: bool,
     summary: Option<Summary>,
     /// Busca a resumir assim que a página abrir: aba, pergunta e início.
     searching: Option<(u64, String, Instant)>,
@@ -256,6 +261,8 @@ impl App {
             vault,
             power,
             settings,
+            window: Window::default(),
+            immersive: false,
             summary: None,
             searching: None,
             touched: Instant::now(),
@@ -271,9 +278,39 @@ impl App {
         self.hints = None;
         self.drawn = Default::default();
         *self.shared.size.lock().unwrap() = size.page();
-        self.shared.screen.lock().unwrap().resized()?;
+        self.shared.screen.lock().unwrap().resized(size.bars)?;
         self.shared.resized();
         Ok(())
+    }
+
+    /// `F11` ou o botão da barra.
+    fn toggle_fullscreen(&mut self) {
+        if self.shared.page().fullscreen {
+            self.immersive = false;
+            if let Some(host) = self.shared.host() {
+                host.exit_fullscreen(1);
+            }
+        } else {
+            self.immersive = !self.immersive;
+        }
+    }
+
+    /// Esconde ou mostra a barra conforme o usuário e a página pedem.
+    pub fn poll_fullscreen(&mut self) -> io::Result<()> {
+        let on = self.immersive || self.shared.page().fullscreen;
+        if on == (self.size.bars == 0) {
+            return Ok(());
+        }
+        self.window.set_fullscreen(on);
+        if on {
+            self.notify("F11 sai da tela cheia");
+        } else {
+            self.notice = None;
+        }
+        self.resized(Size {
+            bars: if on { 0 } else { BAR_ROWS },
+            ..self.size
+        })
     }
 
     fn notify(&mut self, text: impl Into<String>) {
@@ -298,11 +335,6 @@ impl App {
         for request in requests {
             match request {
                 Request::OpenTab(url) => self.open_tab(&url, true),
-                Request::Visited { url, title } => {
-                    if let Err(e) = self.store.visit(&url, &title) {
-                        eprintln!("histórico: {e}");
-                    }
-                }
                 Request::Notice(text) => self.notify(text),
                 Request::Copied { tab, text } => {
                     if tab == self.shared.active() && self.touched.elapsed() < COPY_WINDOW {
@@ -834,15 +866,24 @@ impl App {
             self.help = false;
             self.show_downloads = false;
         }
-        if row < BAR_ROWS && !motion && !up {
+        if row < self.size.bars && !motion && !up {
             self.click_bar(button, row, x.max(0) as u32 / self.size.cell_w);
             return;
         }
-        if self.edit.is_none() && self.click_summary(button, row, motion || up) {
+        if self.edit.is_none()
+            && self.click_summary(
+                button,
+                (row, x.max(0) as u32 / self.size.cell_w),
+                motion || up,
+            )
+        {
             return;
         }
         if !motion && !up && self.edit.is_some() {
-            let row = (row - BAR_ROWS) as usize;
+            let Some(row) = row.checked_sub(ui::edit_rows(self.size)) else {
+                return; // a própria linha de digitação
+            };
+            let row = row as usize;
             if let Some(mut edit) = self.edit.take()
                 && button == 0
                 && row < edit.suggestions.len()
@@ -856,14 +897,14 @@ impl App {
             self.touched = Instant::now();
         }
         if let Some(host) = self.shared.host() {
-            let y = y - (BAR_ROWS * self.size.cell_h) as i32;
+            let y = y - (self.size.bars * self.size.cell_h) as i32;
             self.mouse.send(&host, button, (x, y), mods, motion, up);
         }
     }
 
     /// Mouse sobre o painel do resumo: rola ou abre a fonte clicada.
-    fn click_summary(&mut self, button: u32, row: u32, moving: bool) -> bool {
-        let Some(row) = row.checked_sub(BAR_ROWS) else {
+    fn click_summary(&mut self, button: u32, at: (u32, u32), moving: bool) -> bool {
+        let Some(row) = at.0.checked_sub(self.size.bars) else {
             return false;
         };
         let Some(lines) = self
@@ -872,9 +913,11 @@ impl App {
         else {
             return false;
         };
-        let Some((_, source)) = lines.get(row as usize) else {
+        let Some((line, source)) = lines.get(row as usize) else {
             return false;
         };
+        // Fora das linhas de fonte, valem as citações do texto: [1].
+        let source = source.or_else(|| ui::citation_at(line, at.1 as usize));
         let key = match (button, source) {
             _ if moving => return true,
             (64, _) => "k".into(),
@@ -888,7 +931,9 @@ impl App {
 
     fn click_bar(&mut self, button: u32, row: u32, col: u32) {
         if row == 1 {
-            if button == 0 && self.edit.is_none() {
+            if button == 0 && self.edit.is_none() && ui::on_fullscreen_button(self.size, col) {
+                self.toggle_fullscreen();
+            } else if button == 0 && self.edit.is_none() {
                 self.edit_address(false, true);
             }
             return;
@@ -931,6 +976,12 @@ impl App {
         const V: i32 = vk::key(b'V');
         if (key, mods) == (Q, CTRL) {
             return kind == KeyKind::Press && self.confirm_quit();
+        }
+        if (key, mods) == (vk::F11, 0) {
+            if kind == KeyKind::Press {
+                self.toggle_fullscreen();
+            }
+            return false;
         }
         if self.edit.is_some() {
             self.edit_key(key, mods, text);
@@ -1082,6 +1133,27 @@ impl App {
         }
     }
 
+    /// `Ctrl+B` ao digitar: guarda o endereço, ou tira o favorito escolhido.
+    fn bookmark_typed(&mut self) {
+        let Some(edit) = &self.edit else { return };
+        let picked = edit.picked.and_then(|i| edit.suggestions.get(i));
+        let (url, title) = match picked {
+            Some(entry) => (entry.url.clone(), entry.title.clone()),
+            None => (to_url(&edit.value()), edit.value().trim().to_owned()),
+        };
+        if title.is_empty() || !is_web(&url) || search_query(&url).is_some() {
+            self.notify("digite um endereço, como site.com.br");
+            return;
+        }
+        match self.store.toggle_bookmark(&url, &title) {
+            Ok(true) => self.notify("★ salvo nos favoritos"),
+            Ok(false) => self.notify("removido dos favoritos"),
+            Err(e) => self.notify(format!("favoritos: {e}")),
+        }
+        self.bookmark.0.clear();
+        self.suggest();
+    }
+
     fn toggle_bookmark(&mut self) {
         let page = self.shared.page();
         match self.store.toggle_bookmark(&page.url, &page.title) {
@@ -1228,6 +1300,9 @@ impl App {
                     edit.text.remove(edit.cursor);
                 }
             }
+            (k, CTRL) if k == vk::key(b'B') && matches!(edit.kind, Kind::Address) => {
+                return self.bookmark_typed();
+            }
             (k, CTRL) if k == vk::key(b'W') => edit.delete_word(),
             (k, CTRL) if k == vk::key(b'U') => {
                 edit.text.drain(..edit.cursor);
@@ -1321,9 +1396,11 @@ impl App {
             return Ok(());
         }
         let mut out = String::from("\x1b[?2026h");
-        if overlay != self.drawn.1 {
+        // Em tela cheia, a linha de digitação e os avisos ficam sobre a página.
+        if overlay != self.drawn.1 || self.size.bars == 0 {
             // Apaga só o texto; a imagem da página continua.
-            out.push_str(&format!("\x1b[{};1H\x1b[0m\x1b[J{overlay}", BAR_ROWS + 1));
+            let top = self.size.bars + 1;
+            out.push_str(&format!("\x1b[{top};1H\x1b[0m\x1b[J{overlay}"));
         }
         out.push_str(&bars);
         out.push_str("\x1b[?2026l");

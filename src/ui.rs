@@ -1,11 +1,11 @@
 //! Desenho da interface em texto: abas, endereço, sugestões, dicas e ajuda.
 
 use crate::{
-    ai::Source,
-    app::{Edit, Hints, Summary},
+    ai::{Source, split_picks},
+    app::{Edit, Hints, Kind, Summary},
     block,
     engine::Page,
-    term::{BAR_ROWS, Size},
+    term::Size,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -17,6 +17,9 @@ const PANEL: &str = "\x1b[0;48;5;235;38;5;252m";
 const PICKED: &str = "\x1b[0;48;5;24;38;5;231m";
 const HINT: &str = "\x1b[0;1;48;5;220;38;5;16m";
 const CURSOR: &str = "\x1b[7m";
+const BUTTON: &str = "\x1b[0;48;5;238;38;5;231m";
+const LINK: &str = "\x1b[4;38;5;117m";
+const FULLSCREEN: &str = " ⛶ ";
 
 pub const HELP: &[(&str, &str)] = &[
     ("f / F", "clicar em link / abrir em nova aba"),
@@ -32,11 +35,13 @@ pub const HELP: &[(&str, &str)] = &[
     ("s", "busca resumida por IA (Ctrl+S em um campo)"),
     ("I", "configurar a IA: serviço, chave e modelo"),
     ("b", "favoritar ou desfavoritar"),
+    ("Ctrl+B", "o mesmo, para o endereço que está digitando"),
     ("p / P", "preencher login / salvar o login digitado"),
     ("Ctrl+P Alt+P", "o mesmo, com o cursor em um campo"),
     ("D", "downloads"),
     ("e", "energia: automático, economia ou desempenho"),
     ("a", "ligar ou desligar o bloqueio de anúncios no site"),
+    ("F11", "tela cheia, sem a barra (ou o botão ⛶)"),
     ("i", "enviar todas as teclas à página (Esc sai)"),
     ("Esc", "sair do campo de texto"),
     ("Ctrl+L Ctrl+T Ctrl+W", "endereço, nova aba, fechar aba"),
@@ -75,8 +80,28 @@ pub fn tab_spans(count: usize, cols: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Linhas acima das sugestões: a barra ou, em tela cheia, só a de digitação.
+pub fn edit_rows(size: Size) -> u32 {
+    size.bars.max(1)
+}
+
+pub fn on_fullscreen_button(size: Size, col: u32) -> bool {
+    (col as usize) < size.cols as usize && col as usize + width(FULLSCREEN) >= size.cols as usize
+}
+
 pub fn bars(v: &View) -> String {
     let cols = v.size.cols as usize;
+    if v.size.bars == 0 {
+        let notice = v.notice.or(v.page.error.as_deref());
+        return match (v.edit, notice) {
+            (Some(edit), _) => format!("\x1b[1;1H{BAR}{}{RESET}", edit_row(v, edit, cols)),
+            (None, Some(text)) => {
+                let text = fit(&format!(" {text} "), (width(text) + 2).min(cols));
+                format!("\x1b[{};1H{BAR}{text}{RESET}", v.size.rows)
+            }
+            (None, None) => String::new(),
+        };
+    }
     let mut out = String::from("\x1b[1;1H");
     let spans = tab_spans(v.tabs.len(), cols);
     for ((id, title), (start, end)) in v.tabs.iter().zip(&spans) {
@@ -91,7 +116,7 @@ pub fn bars(v: &View) -> String {
 
     out.push_str(&format!("\x1b[2;1H{BAR}"));
     if let Some(edit) = v.edit {
-        out.push_str(&edit_line(edit, cols));
+        out.push_str(&edit_row(v, edit, cols));
     } else {
         let icon = match v.page {
             Page { error: Some(_), .. } => "✗",
@@ -114,12 +139,25 @@ pub fn bars(v: &View) -> String {
         }
         right.push_str(&format!("{}  {:>3} fps ", v.mode, v.fps));
         let right = fit_right(&right, cols * 2 / 3);
-        let left = cols - width(&right);
+        let button = if cols > 20 { FULLSCREEN } else { "" };
+        let left = cols - width(&right) - width(button);
         out.push_str(&fit(&format!(" {icon} {text}"), left));
         out.push_str(&right);
+        out.push_str(&format!("{BUTTON}{button}"));
     }
     out.push_str(RESET);
     out
+}
+
+/// Linha de digitação, com um aviso ou lembrete à direita se couber.
+fn edit_row(v: &View, edit: &Edit, cols: usize) -> String {
+    let can_mark = matches!(edit.kind, Kind::Address) && !edit.text.is_empty();
+    let hint = v.notice.or(can_mark.then_some("Ctrl+B favorita"));
+    let side = hint.map_or(String::new(), |h| format!(" {} ", clean(h)));
+    if width(&side) * 2 > cols {
+        return edit_line(edit, cols);
+    }
+    format!("{}{BUTTON}{side}", edit_line(edit, cols - width(&side)))
 }
 
 fn edit_line(edit: &Edit, cols: usize) -> String {
@@ -152,7 +190,12 @@ fn edit_line(edit: &Edit, cols: usize) -> String {
 /// O que fica sobre a página: sugestões, dicas de links ou ajuda.
 pub fn overlay(v: &View) -> String {
     let cols = v.size.cols as usize;
-    let rows = v.size.rows.saturating_sub(BAR_ROWS) as usize;
+    let top = if v.edit.is_some() {
+        edit_rows(v.size)
+    } else {
+        v.size.bars
+    } as usize;
+    let rows = (v.size.rows as usize).saturating_sub(top);
     let mut out = String::new();
     if let Some(edit) = v.edit {
         for (i, s) in edit.suggestions.iter().take(rows).enumerate() {
@@ -166,7 +209,7 @@ pub fn overlay(v: &View) -> String {
             let half = cols / 2;
             out.push_str(&format!(
                 "\x1b[{};1H{style} {star} {} {}{RESET}",
-                i + 1 + BAR_ROWS as usize,
+                i + 1 + top,
                 fit(title, half.saturating_sub(5)),
                 fit(&s.url, cols - half + 1),
             ));
@@ -177,7 +220,7 @@ pub fn overlay(v: &View) -> String {
             let row = (t.top.max(0) as u32 / v.size.cell_h).min((rows as u32).saturating_sub(1));
             out.push_str(&format!(
                 "\x1b[{};{}H{HINT}{}{RESET}",
-                row + BAR_ROWS + 1,
+                row + v.size.bars + 1,
                 col + 1,
                 label.to_uppercase()
             ));
@@ -193,7 +236,7 @@ pub fn overlay(v: &View) -> String {
             let half = cols / 2;
             out.push_str(&format!(
                 "\x1b[{};1H{PANEL} {} {}{RESET}",
-                i + 1 + BAR_ROWS as usize,
+                i + 1 + top,
                 fit(name, half.saturating_sub(2)),
                 fit(state, cols - half),
             ));
@@ -201,14 +244,18 @@ pub fn overlay(v: &View) -> String {
     } else if let Some(summary) = v.summary.filter(|_| !v.help) {
         let cols = summary_width(cols);
         for (i, (line, source)) in summary_lines(summary, v.size).iter().enumerate() {
-            let style = if i == 0 || source.is_some() {
-                PICKED
-            } else {
-                PANEL
-            };
+            if i > 0 && source.is_none() {
+                out.push_str(&format!(
+                    "\x1b[{};1H{PANEL}{}{RESET}",
+                    i + 1 + top,
+                    underline_citations(&fit(line, cols)),
+                ));
+                continue;
+            }
+            let style = PICKED;
             out.push_str(&format!(
                 "\x1b[{};1H{style}{}{RESET}",
-                i + 1 + BAR_ROWS as usize,
+                i + 1 + top,
                 fit(line, cols),
             ));
         }
@@ -216,7 +263,7 @@ pub fn overlay(v: &View) -> String {
         for (i, (keys, what)) in HELP.iter().take(rows).enumerate() {
             out.push_str(&format!(
                 "\x1b[{};1H{PANEL}  {} {}{RESET}",
-                i + 1 + BAR_ROWS as usize,
+                i + 1 + top,
                 fit(keys, 22),
                 fit(what, cols.saturating_sub(25).min(50)),
             ));
@@ -232,12 +279,12 @@ fn summary_width(cols: usize) -> usize {
 /// Linhas visíveis do painel do resumo; as das fontes dizem qual abrem.
 pub fn summary_lines(s: &Summary, size: Size) -> Vec<(String, Option<usize>)> {
     let cols = summary_width(size.cols as usize);
-    let rows = size.rows.saturating_sub(BAR_ROWS) as usize;
+    let rows = size.rows.saturating_sub(size.bars) as usize;
     let answer = s.answer.lock().unwrap();
     let mut body = vec![(String::new(), None)];
-    let text = answer.text.replace("**", "");
+    let (text, picks) = split_picks(&answer.text.replace("**", ""), s.sources.len());
     body.extend(
-        wrap(&text, cols.saturating_sub(4))
+        wrap(&join_citations(&text), cols.saturating_sub(4))
             .into_iter()
             .map(|l| (format!("  {l}"), None)),
     );
@@ -251,20 +298,114 @@ pub fn summary_lines(s: &Summary, size: Size) -> Vec<(String, Option<usize>)> {
         body.push(("  ...".into(), None));
     }
     body.push((String::new(), None));
-    for (i, Source(title, url, _)) in s.sources.iter().enumerate() {
-        let host = block::host(url);
-        body.push((format!("  {} {host} · {title}", i + 1), Some(i)));
+    let link = |i: usize| {
+        let Source(title, url, _) = &s.sources[i];
+        format!("{} {} · {title}", i + 1, block::host(url))
+    };
+    if !picks.is_empty() {
+        body.push(("  Vale a visita".into(), None));
+        for (i, reason) in &picks {
+            body.push((format!("  ★ {}", link(*i)), Some(*i)));
+            body.push((format!("      {reason}"), Some(*i)));
+        }
+        body.push((String::new(), None));
+        body.push(("  Outras fontes".into(), None));
+    }
+    for i in 0..s.sources.len() {
+        if picks.iter().all(|(p, _)| *p != i) {
+            body.push((format!("  {}", link(i)), Some(i)));
+        }
     }
     let room = rows.saturating_sub(2).max(1);
     let scroll = s.scroll.get().min(body.len().saturating_sub(room));
     s.scroll.set(scroll);
     let title = format!(" {} · {}", s.query, s.model);
-    let help = " número abre a fonte, j k rolam, Esc fecha".to_owned();
+    let help = " número ou clique abre a fonte, j k rolam, Esc fecha".to_owned();
     std::iter::once((title, None))
         .chain(body.into_iter().skip(scroll).take(room))
         .chain([(help, None)])
         .take(rows)
         .collect()
+}
+
+/// Trechos como [1] ou [2, 5], em posições de caractere.
+fn citations(line: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut found = vec![];
+    let mut open = None;
+    for (i, c) in chars.iter().enumerate() {
+        match c {
+            '[' => open = Some(i),
+            ']' => {
+                if let Some(start) = open.take()
+                    && chars[start + 1..i].iter().any(char::is_ascii_digit)
+                {
+                    found.push((start, i + 1));
+                }
+            }
+            c if c.is_ascii_digit() || matches!(c, ',' | ' ') => {}
+            _ => open = None,
+        }
+    }
+    found
+}
+
+/// Tira os espaços de "[1, 2]", para a citação não se dividir entre linhas.
+fn join_citations(text: &str) -> String {
+    let marks = citations(text);
+    let inside = |i| marks.iter().any(|(start, end)| (*start..*end).contains(&i));
+    text.chars()
+        .enumerate()
+        .filter(|(i, c)| *c != ' ' || !inside(*i))
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// Fonte citada nesta coluna da tela, a partir de zero.
+pub fn citation_at(line: &str, col: usize) -> Option<usize> {
+    let mut used = 0;
+    let at = line.chars().position(|c| {
+        used += c.width().unwrap_or(0);
+        used > col
+    })?;
+    let (start, end) = citations(line)
+        .into_iter()
+        .find(|(start, end)| (*start..*end).contains(&at))?;
+    let chars: Vec<char> = line.chars().collect();
+    // Da posição do clique para a esquerda até o começo do número; no
+    // colchete ou no espaço, vale o número seguinte.
+    let mut from = at;
+    while from > start && chars[from - 1].is_ascii_digit() && chars[at].is_ascii_digit() {
+        from -= 1;
+    }
+    let digits: String = chars[from..end]
+        .iter()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let number: usize = match digits.parse() {
+        Ok(n) => n,
+        Err(_) => {
+            let inside: String = chars[start + 1..end - 1].iter().collect();
+            inside.split(',').next_back()?.trim().parse().ok()?
+        }
+    };
+    number.checked_sub(1)
+}
+
+fn underline_citations(line: &str) -> String {
+    let marks = citations(line);
+    let mut out = String::new();
+    for (i, c) in line.chars().enumerate() {
+        if marks.iter().any(|(start, _)| *start == i) {
+            out.push_str(LINK);
+        }
+        out.push(c);
+        if marks.iter().any(|(_, end)| *end == i + 1) {
+            out.push_str(PANEL);
+        }
+    }
+    out
 }
 
 /// Quebra em linhas por palavras; as maiores que a linha são cortadas.
@@ -334,6 +475,26 @@ mod tests {
     }
 
     #[test]
+    fn citations_are_clickable() {
+        let line = "  日本 [1], ver [2, 15] e [nota] [x1].";
+        let at = |text: &str| {
+            let byte = line.find(text).unwrap();
+            citation_at(line, width(&line[..byte]))
+        };
+        assert_eq!(
+            (at("[1]"), at("1]"), at("], ver")),
+            (Some(0), Some(0), Some(0))
+        );
+        assert_eq!(
+            (at("2, 15"), at("15]"), at("5] e")),
+            (Some(1), Some(14), Some(14))
+        );
+        assert_eq!((at("ver"), at("nota"), at("x1")), (None, None, None));
+        assert_eq!(citation_at(line, 500), None);
+        assert_eq!(join_citations("a b [1, 2,  3] [x y]"), "a b [1,2,3] [x y]");
+    }
+
+    #[test]
     fn wrapping() {
         assert_eq!(
             wrap("um dois três\n\nquatro", 8),
@@ -366,7 +527,7 @@ mod tests {
             assert_eq!(width(&line), 40);
         }
         let secret = Edit {
-            kind: crate::app::Kind::Unlock(crate::app::After::Fill),
+            kind: Kind::Unlock(crate::app::After::Fill),
             text: text.into(),
             ..Default::default()
         };

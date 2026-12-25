@@ -11,12 +11,14 @@ mod firefox;
 mod input;
 mod nss;
 mod power;
+mod privacy;
 mod screen;
 mod store;
 mod term;
 mod ui;
 mod url;
 mod vault;
+mod window;
 
 use ai::Settings;
 use app::App;
@@ -42,7 +44,7 @@ const HELP: &str = "\
 nitty — navegador web dentro do kitty
 
 uso: nitty [endereço ou busca]
-     nitty --importar-firefox [PERFIL]   traz favoritos, histórico e cookies
+     nitty --importar-firefox [PERFIL]   traz favoritos e cookies
      nitty --importar-senhas [PERFIL]    traz as senhas do Firefox para o cofre
      nitty --bench SEGUNDOS [endereço]   mede FPS, latência, CPU e memória
 
@@ -138,6 +140,10 @@ fn run(
     let out = Redirected::new()?;
     let (data, profile) = data_dirs()?;
     let store = Store::open(&data.join("nitty.db"))?;
+    // Restos de um fechamento forçado; a trava indica outro Nitty aberto.
+    if profile.join("SingletonLock").symlink_metadata().is_err() {
+        privacy::forget(&profile);
+    }
     engine.start(&profile, &out.log)?;
     term.enter()?;
     let fps = std::env::var("NITTY_FPS").ok().and_then(|v| v.parse().ok());
@@ -160,9 +166,11 @@ fn run(
         Settings::new(data.join("ia.json")),
     );
     let report = event_loop(&mut term, &mut app, seconds)?;
+    app.window.set_fullscreen(false);
     shared.screen.lock().unwrap().cleanup();
     term::restore();
     engine.stop();
+    privacy::forget(&profile);
     Ok(report)
 }
 
@@ -302,11 +310,10 @@ fn import_firefox(
     let cookies = engine.import_cookies(&found.cookies);
     engine.stop();
     let cookies = cookies?;
-    Store::open(&data.join("nitty.db"))?.import(&found.history, &found.bookmarks)?;
+    Store::open(&data.join("nitty.db"))?.import(&found.bookmarks)?;
     Ok(format!(
-        "Importado do Firefox:\n  {} páginas do histórico\n  {} favoritos\n  \
+        "Importado do Firefox:\n  {} favoritos\n  \
          {cookies} de {} cookies\n  {} cookies ignorados (contêineres ou particionados)",
-        found.history.len(),
         found.bookmarks.len(),
         found.cookies.len(),
         found.skipped
@@ -333,10 +340,11 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
                 WAKE_CLOSED => return Ok(report),
                 WAKE_REDRAW => {}
                 w if i32::from(w) == libc::SIGWINCH => {
-                    if let Ok(new) = term.size()
-                        && new != app.size
-                    {
-                        app.resized(new)?;
+                    if let Ok(mut new) = term.size() {
+                        new.bars = app.size.bars;
+                        if new != app.size {
+                            app.resized(new)?;
+                        }
                     }
                 }
                 _ => quit = true,
@@ -348,6 +356,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
         app.requests();
         app.poll_power();
         app.poll_search();
+        app.poll_fullscreen()?;
         if let Some(secs) = seconds {
             if bench.is_none() && report.is_none() && started.elapsed() > WARMUP {
                 if let Some(stats) = &mut shared.screen.lock().unwrap().stats {
@@ -373,6 +382,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
         }
         if quit && closing.is_none() {
             closing = Some(Instant::now());
+            app.window.set_fullscreen(false);
             shared.close_all();
         }
         // Página que se recusa a fechar não prende o terminal.

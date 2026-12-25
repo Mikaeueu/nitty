@@ -12,7 +12,7 @@ teclado/mouse → kitty → input.rs → main.rs → engine.rs → Chromium (CEF
 | `src/app.rs` | estado da interface, abas e teclado |
 | `src/ui.rs` | desenho das barras, sugestões, dicas e ajuda |
 | `src/url.rs` | do texto digitado ao endereço ou busca |
-| `src/store.rs` | histórico e favoritos (SQLite) |
+| `src/store.rs` | favoritos (SQLite) |
 | `src/firefox.rs` | leitura do perfil do Firefox |
 | `src/hints.js` | localiza os elementos clicáveis da página |
 | `src/engine.rs` | tudo que toca o CEF |
@@ -118,3 +118,16 @@ Nitty, que usa `wl-copy` ou `xclip`; colar faz o caminho inverso.
 
 - A página só copia até 5 segundos depois de uma ação do usuário nela.
 - Campos de senha não são copiados. Só texto; imagens ainda não.
+
+## Navegação privada
+
+Só os favoritos são gravados. `privacy.rs` apaga os rastros do Chromium ao
+fechar e, se o fechamento anterior foi forçado, ao abrir. Cookies, armazenamento
+local e IndexedDB ficam, pois guardam os logins. Custo: a primeira visita de cada
+sessão baixa tudo de novo.
+
+## Tela cheia
+
+`F11` e o botão `⛶` escondem a barra; vídeos em tela cheia fazem o mesmo. No
+Hyprland, a janela do kitty também ocupa a tela toda e volta ao normal ao sair.
+Ao digitar um endereço, a linha aparece sobre a página.

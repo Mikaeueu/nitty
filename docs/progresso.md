@@ -42,3 +42,7 @@
 - `Ctrl+V` não colava nos campos do Nitty, só `Ctrl+Shift+V`. Corrigido.
 - O que era copiado dentro do Nitty ficava preso no Chromium, que não tem
   janela. `Ctrl+C`, `Ctrl+X` e os botões "Copiar" agora chegam ao sistema.
+- Navegação privada: sem histórico; sugestões só dos favoritos. O histórico das
+  versões antigas é apagado ao abrir.
+- `Ctrl+B` favorita o endereço ao digitar. `F11` e `⛶`: tela cheia.
+- O resumo recomenda de 1 a 3 links, e as citações `[1]` são clicáveis.

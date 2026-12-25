@@ -35,6 +35,8 @@ pub struct Page {
     pub editable: bool,
     /// Pedidos bloqueados desde que a página abriu.
     pub blocked: u32,
+    /// A página pediu tela cheia (vídeos).
+    pub fullscreen: bool,
 }
 
 pub struct Tab {
@@ -48,10 +50,6 @@ pub struct Tab {
 /// O que o motor pede ao laço principal.
 pub enum Request {
     OpenTab(String),
-    Visited {
-        url: String,
-        title: String,
-    },
     Hints {
         tab: u64,
         targets: Vec<Target>,
@@ -566,6 +564,10 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: c_int) {
+            self.shared.update(self.tab, |p| p.fullscreen = fullscreen == 1);
+        }
+
         fn on_address_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -605,16 +607,8 @@ wrap_load_handler! {
                     p.error = None;
                 }
             });
-            if is_loading == 0 {
-                if let Some(host) = browser.and_then(|b| b.host()) {
-                    evaluate(&host, NAMES_MESSAGE, include_str!("names.js"));
-                }
-                let tabs = self.shared.tabs.lock().unwrap();
-                let page = tabs.iter().find(|t| t.id == self.tab).map(|t| t.page.clone());
-                drop(tabs);
-                if let Some(Page { url, title, error: None, .. }) = page {
-                    self.shared.request(Request::Visited { url, title });
-                }
+            if is_loading == 0 && let Some(host) = browser.and_then(|b| b.host()) {
+                evaluate(&host, NAMES_MESSAGE, include_str!("names.js"));
             }
         }
 

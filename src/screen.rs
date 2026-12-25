@@ -52,6 +52,8 @@ struct Popup {
 
 pub struct Screen {
     out: File,
+    /// Linhas acima da página.
+    top: u32,
     seq: u64,
     next_id: usize,
     on_screen: Option<u32>,
@@ -73,6 +75,7 @@ impl Screen {
         remove_stale();
         Self {
             out,
+            top: BAR_ROWS,
             seq: 0,
             next_id: 0,
             on_screen: None,
@@ -93,7 +96,8 @@ impl Screen {
 
     /// O kitty reorganiza as linhas ao mudar de tamanho; apaga os restos da
     /// barra antiga. O próximo quadro vem no tamanho novo.
-    pub fn resized(&mut self) -> io::Result<()> {
+    pub fn resized(&mut self, top: u32) -> io::Result<()> {
+        self.top = top;
         self.out.write_all(b"\x1b[H\x1b[0m\x1b[J")
     }
 
@@ -196,7 +200,7 @@ impl Screen {
         // Atualização sincronizada: o quadro novo entra e o velho sai juntos.
         let mut cmd = format!(
             "\x1b[?2026h\x1b[{};1H\x1b_Ga=T,f=32,t=s,s={},v={},i={id},p=1,C=1,z={Z};{}\x1b\\",
-            BAR_ROWS + 1,
+            self.top + 1,
             frame.width,
             frame.height,
             BASE64_STANDARD.encode(&frame.name),
