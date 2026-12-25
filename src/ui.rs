@@ -31,6 +31,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("p / P", "preencher login / salvar o login digitado"),
     ("Ctrl+P Alt+P", "o mesmo, com o cursor em um campo"),
     ("D", "downloads"),
+    ("e", "energia: automático, economia ou desempenho"),
     ("a", "ligar ou desligar o bloqueio de anúncios no site"),
     ("i", "enviar todas as teclas à página (Esc sai)"),
     ("Esc", "sair do campo de texto"),
@@ -55,6 +56,8 @@ pub struct View<'a> {
     /// Painel de downloads aberto: (nome, situação).
     pub downloads: Option<&'a [(String, String)]>,
     pub ads_allowed: bool,
+    /// Ritmo reduzido para poupar bateria.
+    pub eco: bool,
 }
 
 /// Colunas ocupadas por cada aba: (id, início, fim).
@@ -99,6 +102,9 @@ pub fn bars(v: &View) -> String {
             right.push_str("anúncios liberados  ");
         } else if v.page.blocked > 0 {
             right.push_str(&format!("{} bloqueados  ", v.page.blocked));
+        }
+        if v.eco {
+            right.push_str("economia  ");
         }
         right.push_str(&format!("{}  {:>3} fps ", v.mode, v.fps));
         let right = fit_right(&right, cols * 2 / 3);

@@ -14,6 +14,8 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 - Rust estável, SQLite 3 (com arquivos de desenvolvimento) e curl
 - Arch Linux, para vídeos H.264 (ver abaixo)
 - Cerca de 1 GB livre
+- Para japonês, chinês e coreano, uma fonte com esses caracteres
+  (no Arch: `sudo pacman -S noto-fonts-cjk`); sem ela aparecem quadradinhos
 
 ## Instalar
 
@@ -49,6 +51,7 @@ nitty --help             # opções
 | `H` `L` `r` | voltar, avançar, recarregar |
 | `b` | favoritar |
 | `D` | downloads |
+| `e` | energia: automático, economia ou desempenho |
 | `a` | ligar ou desligar o bloqueio de anúncios no site |
 | `p` / `P` | preencher login / salvar o login digitado |
 | `i` | enviar todas as teclas à página |

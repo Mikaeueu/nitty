@@ -20,3 +20,17 @@ O notebook provavelmente estava na bateria, em perfil de economia (confirmado
 pouco depois das medições). Falta repetir na tomada e com a janela visível.
 
 Repetir: `nitty --bench 10 bench/anim.html`
+
+## Ritmo e consumo (fase 5)
+
+Na tomada, perfil `power-saver`, 8 s por rodada, com outro Nitty aberto:
+
+| Limite | FPS | Clique até o kitty (mediana / p95) | CPU Nitty + Chromium | CPU kitty |
+|---|---|---|---|---|
+| 30 | 30 | 36 a 44 / 55 a 63 ms | 61 a 64% | 20 a 24% |
+| 60 | 60 | 53 a 68 / 83 ms | 136 a 143% | 57 a 64% |
+| 75 | 75 | 66 / 216 ms | 169% | 79% |
+| 90 | 89 | 44 / 157 ms | 176% | 80% |
+
+A 30 FPS a CPU cai mais da metade. Acima de 60, os atrasos ficam irregulares.
+O consumo em watts ainda não foi medido.

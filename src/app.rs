@@ -8,6 +8,7 @@ use crate::{
     downloads::State,
     engine::{self, Mouse, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
+    power::Power,
     store::{Entry, Store},
     term::{BAR_ROWS, Size},
     ui,
@@ -171,6 +172,7 @@ pub struct App {
     notice: Option<(Instant, String)>,
     bookmark: (String, bool),
     vault: Vault,
+    power: Power,
     show_downloads: bool,
     /// Já avisou que sair interrompe downloads.
     quit_warned: Option<Instant>,
@@ -179,7 +181,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(shared: Arc<Shared>, size: Size, store: Store, vault: Vault) -> Self {
+    pub fn new(shared: Arc<Shared>, size: Size, store: Store, vault: Vault, power: Power) -> Self {
         Self {
             shared,
             size,
@@ -195,6 +197,7 @@ impl App {
             notice: None,
             bookmark: Default::default(),
             vault,
+            power,
             show_downloads: false,
             quit_warned: None,
             drawn: Default::default(),
@@ -217,6 +220,18 @@ impl App {
     }
 
     /// Pedidos vindos do motor.
+    /// Acompanha a tomada: menos quadros na bateria.
+    pub fn poll_power(&mut self) {
+        if self.power.poll() {
+            self.shared.set_fps(self.power.fps());
+            self.notify(if self.power.is_eco() {
+                "na bateria: modo econômico"
+            } else {
+                "na tomada: modo desempenho"
+            });
+        }
+    }
+
     pub fn requests(&mut self) {
         let requests = std::mem::take(&mut *self.shared.requests.lock().unwrap());
         for request in requests {
@@ -653,6 +668,11 @@ impl App {
             "P" => self.save_login(),
             "a" => self.toggle_ads(),
             "D" => self.show_downloads = true,
+            "e" => {
+                let mode = self.power.cycle();
+                self.shared.set_fps(self.power.fps());
+                self.notify(mode);
+            }
             "i" => self.passthrough = true,
             "?" => self.help = !help,
             _ => return false,
@@ -880,6 +900,7 @@ impl App {
             help: self.help,
             download: download.as_deref(),
             downloads: panel.as_deref(),
+            eco: self.power.is_eco(),
             ads_allowed: self.shared.blocker.is_allowed(&page.url),
         };
         let bars = ui::bars(&view);

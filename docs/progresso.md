@@ -9,7 +9,7 @@
   - [x] importar do Firefox: favoritos, histórico e cookies
 - [x] **Fase 3, mídia:** H.264 e AAC na própria página, som, menus `<select>`
 - [x] **Fase 4, uso diário:** downloads, bloqueio de anúncios, cofre de senhas
-- [ ] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
+- [x] **Fase 5, ajuste ao Nitro:** perfis de bateria e desempenho
 - [ ] **Ideia:** buscas sintetizadas por IA (local ou por API)
 
 ## Diário
@@ -34,3 +34,6 @@
   motor pronto agora fica em cache e abre antes dela.
 - A chave das senhas do Firefox não é exportável; a NSS decifra por nós.
 - No g1.globo.com, 41 pedidos bloqueados na abertura.
+- Quadradinhos em títulos japoneses: faltava uma fonte CJK no sistema. Com uma
+  instalada, a página e as abas mostram tudo certo.
+- Fase 5: 30 FPS na bateria e 60 na tomada, com troca automática.

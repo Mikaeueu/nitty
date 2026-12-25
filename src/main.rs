@@ -8,6 +8,7 @@ mod engine;
 mod firefox;
 mod input;
 mod nss;
+mod power;
 mod screen;
 mod store;
 mod term;
@@ -19,6 +20,7 @@ use app::App;
 use block::Blocker;
 use engine::{Engine, Shared};
 use input::Parser;
+use power::Power;
 use screen::Screen;
 use std::{
     fs,
@@ -46,7 +48,7 @@ teclas: f mostra os links · o abre endereço · t nova aba · ? lista todas
 
 variáveis: NITTY_PROFILE  pasta do perfil
            NITTY_DOWNLOADS  pasta dos arquivos baixados
-           NITTY_FPS      limite de quadros (padrão 60)
+           NITTY_FPS      quadros por segundo (padrão: 60 na tomada, 30 na bateria)
            NITTY_FLAGS    opções extras do Chromium, separadas por espaço";
 
 fn main() {
@@ -135,17 +137,24 @@ fn run(
     let store = Store::open(&data.join("nitty.db"))?;
     engine.start(&profile, &out.log)?;
     term.enter()?;
-    let fps = std::env::var("NITTY_FPS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(60);
+    let fps = std::env::var("NITTY_FPS").ok().and_then(|v| v.parse().ok());
+    // `NITTY_POWER_DIR` simula a tomada nos testes.
+    let supplies = std::env::var_os("NITTY_POWER_DIR")
+        .map_or_else(|| "/sys/class/power_supply".into(), PathBuf::from);
+    let power = Power::new(supplies, fps);
     let size = term.size()?;
     let screen = Screen::new(term.writer()?, seconds.is_some());
     let blocker = Blocker::new(store.ads_allowed()?);
     blocker.start(data.join("listas"));
-    let shared = Shared::new(size.page(), screen, fps, blocker, download_dir()?);
+    let shared = Shared::new(size.page(), screen, power.fps(), blocker, download_dir()?);
     shared.open(&url::to_url(target), false)?;
-    let mut app = App::new(shared.clone(), size, store, Vault::new(data.join("cofre")));
+    let mut app = App::new(
+        shared.clone(),
+        size,
+        store,
+        Vault::new(data.join("cofre")),
+        power,
+    );
     let report = event_loop(&mut term, &mut app, seconds)?;
     shared.screen.lock().unwrap().cleanup();
     term::restore();
@@ -333,6 +342,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
             quit |= app.event(event)?;
         }
         app.requests();
+        app.poll_power();
         if let Some(secs) = seconds {
             if bench.is_none() && report.is_none() && started.elapsed() > WARMUP {
                 if let Some(stats) = &mut shared.screen.lock().unwrap().stats {

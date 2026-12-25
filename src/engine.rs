@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI32, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -84,7 +84,7 @@ pub struct Shared {
     pub downloads: Mutex<Vec<Download>>,
     download_dir: PathBuf,
     next_id: AtomicU64,
-    fps: i32,
+    fps: AtomicI32,
 }
 
 impl Shared {
@@ -105,7 +105,7 @@ impl Shared {
             downloads: Mutex::default(),
             download_dir,
             next_id: AtomicU64::new(1),
-            fps,
+            fps: AtomicI32::new(fps),
         })
     }
 
@@ -119,6 +119,23 @@ impl Shared {
     fn request(&self, request: Request) {
         self.requests.lock().unwrap().push(request);
         wake(WAKE_REDRAW);
+    }
+
+    fn fps(&self) -> i32 {
+        self.fps.load(Ordering::SeqCst)
+    }
+
+    /// Muda o ritmo de quadros de todas as abas.
+    pub fn set_fps(&self, fps: i32) {
+        self.fps.store(fps, Ordering::SeqCst);
+        let hosts: Vec<BrowserHost> = {
+            let tabs = self.tabs.lock().unwrap();
+            let browsers = tabs.iter().filter_map(|t| t.browser.as_ref());
+            browsers.filter_map(|b| b.host()).collect()
+        };
+        for host in hosts {
+            host.set_windowless_frame_rate(fps);
+        }
     }
 
     pub fn active(&self) -> u64 {
@@ -275,7 +292,7 @@ impl Shared {
             Some(&window_info()),
             Some(&mut client(self, id)),
             Some(&url.into()),
-            Some(&browser_settings(self.fps)),
+            Some(&browser_settings(self.fps())),
             None,
             None,
         );
@@ -580,7 +597,7 @@ wrap_life_span_handler! {
             let url = target_url.map(ToString::to_string).unwrap_or_default();
             let id = self.shared.reserve(&url);
             *window = window_info();
-            *settings = browser_settings(self.shared.fps);
+            *settings = browser_settings(self.shared.fps());
             *new_client = Some(client(&self.shared, id));
             if target_disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB {
                 self.shared.select(id);
@@ -604,6 +621,8 @@ wrap_life_span_handler! {
             let on = self.shared.active() == self.tab;
             host.was_hidden(!on as c_int);
             host.set_focus(on as c_int);
+            // O ritmo pode ter mudado enquanto a aba era criada.
+            host.set_windowless_frame_rate(self.shared.fps());
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {

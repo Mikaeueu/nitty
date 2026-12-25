@@ -90,3 +90,9 @@ O Firefox atual guarda as senhas em `logins.db`, cifradas com uma chave AES não
 exportável em `key4.db`. O Nitty copia os arquivos para uma pasta privada em
 memória e pede à NSS, a biblioteca do próprio Firefox, que decifre. O formato
 antigo (`logins.json`) não é suportado.
+
+## Energia
+
+60 FPS na tomada e 30 na bateria. A tomada é lida em `/sys/class/power_supply`
+a cada 3 segundos, sem alterar o perfil de energia do sistema. `e` força um
+modo até fechar; `NITTY_FPS` fixa o ritmo.
