@@ -15,6 +15,7 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 - Rust estável, SQLite 3 (com arquivos de desenvolvimento) e curl
 - Arch Linux, para vídeos H.264 (ver abaixo)
 - Opcional, para a VPN: `wireproxy` e `wgcf` (no Arch: `sudo pacman -S wireproxy wgcf`)
+- Opcional, para baixar vídeos: `yt-dlp` e `ffmpeg`
 - Cerca de 1 GB livre
 - Para japonês, chinês e coreano, uma fonte com esses caracteres
   (no Arch: `sudo pacman -S noto-fonts-cjk`); sem ela aparecem quadradinhos
@@ -56,6 +57,7 @@ nitty --help             # opções
 | `b` | favoritar a página |
 | `Ctrl+B` | favoritar o endereço que está digitando |
 | `F11` ou `⛶` | tela cheia, sem a barra |
+| `y` | baixar o vídeo da página; escolher pasta e programa |
 | `D` | downloads |
 | `e` | energia: automático, economia ou desempenho |
 | `a` | ligar ou desligar o bloqueio de anúncios no site |
@@ -74,6 +76,23 @@ Mouse, rolagem e colar também funcionam.
 - Cookies e dados dos sites **ficam**, para manter você conectado às contas; eles
   revelam sites em que você esteve.
 - Sem a VPN, seu provedor de internet vê os sites que você acessa, e eles veem seu IP.
+
+## Baixar vídeos e arquivos
+
+`y` procura o vídeo da página e abre um menu com a opção recomendada em primeiro:
+
+- **yt-dlp**, para vídeos enviados em pedaços (a maioria): melhor qualidade,
+  1080p, 720p ou só o áudio.
+- **Free Download Manager**, se instalado, para vídeos em arquivo único. Ele
+  acelera com várias conexões, mas não passa pela VPN do Nitty.
+
+O mesmo menu aparece ao clicar em um arquivo e permite mudar a pasta de destino
+ou deixar de perguntar. O FDM usa a pasta que você escolher na janela dele.
+
+Alguns sites só liberam o vídeo para quem entrou na conta. Nesse caso, você pode
+escolher entregar ao yt-dlp os seus cookies daquele site; isso nunca é automático,
+e o site pode restringir contas que façam isso. Vídeos protegidos contra cópia
+não são baixados. Respeite os direitos autorais e os termos de cada site.
 
 ## VPN
 

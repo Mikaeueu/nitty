@@ -39,6 +39,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Ctrl+B", "o mesmo, para o endereço que está digitando"),
     ("p / P", "preencher login / salvar o login digitado"),
     ("Ctrl+P Alt+P", "o mesmo, com o cursor em um campo"),
+    ("y", "baixar o vídeo da página; pasta e programa"),
     ("D", "downloads"),
     ("e", "energia: automático, economia ou desempenho"),
     ("a", "ligar ou desligar o bloqueio de anúncios no site"),

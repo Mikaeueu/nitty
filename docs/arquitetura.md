@@ -147,3 +147,17 @@ Ao digitar um endereço, a linha aparece sobre a página.
 - A saída do `wireproxy` é descartada, pois lista os sites acessados.
 - Endereços da rede local ficam fora do túnel.
 - Chaves em `~/.local/share/nitty/vpn`, só para o usuário.
+
+## Vídeos e gerenciador de downloads
+
+- `video.rs` roda o `yt-dlp`: uma vez para descobrir o que há na página, outra
+  para baixar. O endereço entra pela entrada padrão. Os temporários ficam em uma
+  subpasta oculta do destino, apagada no fim.
+- Com a VPN ligada, o yt-dlp usa o túnel. O ffmpeg não aceita SOCKS, então
+  recebe um proxy inexistente: falha em vez de sair direto.
+- `fdm.rs` fala com o Free Download Manager pela ponte das extensões de
+  navegador dele (mensagens JSON com o tamanho antes). Não envia cookies.
+- Um arquivo clicado fica parado no Chromium (`PendingFile`) até a escolha;
+  descartado, é cancelado.
+- `app/fetch.rs` monta o menu e a recomendação: em pedaços, yt-dlp; arquivo único
+  ou grande, FDM; pequeno ou com a VPN ligada, Nitty ou yt-dlp.

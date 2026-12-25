@@ -6,12 +6,13 @@
 use crate::{
     ai::{Config, Source},
     block::Blocker,
-    downloads::{self, Download},
+    downloads::Download,
     firefox,
     input::{self, KeyKind},
     screen::Screen,
     term::{WAKE_CLOSED, WAKE_REDRAW, wake},
     vault::Login,
+    video::{Fail, Video},
 };
 use cef::{rc::Rc as _, *};
 use std::{
@@ -62,6 +63,14 @@ pub enum Request {
     /// Quais campos foram preenchidos: (usuário, senha).
     LoginFilled(Option<(bool, bool)>),
     Notice(String),
+    /// Arquivo clicado, à espera de um destino.
+    File(PendingFile),
+    /// O que o yt-dlp achou na página.
+    Video {
+        url: String,
+        found: Result<Video, Fail>,
+        logged: bool,
+    },
     VpnRegistered(Result<(), String>),
     /// A página copiou um texto.
     Copied {
@@ -75,6 +84,41 @@ pub enum Request {
     },
     /// Resposta à consulta de modelos do serviço de IA.
     Models(Box<Config>, Result<Vec<String>, String>),
+}
+
+/// Download parado até alguém decidir. Descartado sem `accept`, é cancelado.
+pub struct PendingFile {
+    pub id: u32,
+    pub url: String,
+    pub referrer: String,
+    pub name: String,
+    /// Zero quando o servidor não informa.
+    pub total: i64,
+    shared: Arc<Shared>,
+    callback: Option<BeforeDownloadCallback>,
+}
+
+impl PendingFile {
+    pub fn accept(&mut self, path: &Path) {
+        if let Some(callback) = self.callback.take() {
+            callback.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
+        }
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if self.callback.take().is_none() {
+            return;
+        }
+        let mut list = self.shared.downloads.lock().unwrap();
+        let at = list.iter().position(|d| d.id == self.id);
+        let control = at.and_then(|at| list.remove(at).control);
+        drop(list);
+        if let Some(control) = control {
+            control.cancel();
+        }
+    }
 }
 
 /// Algo clicável: canto superior esquerdo (para o rótulo) e ponto do clique.
@@ -94,19 +138,12 @@ pub struct Shared {
     pub requests: Mutex<Vec<Request>>,
     pub blocker: Arc<Blocker>,
     pub downloads: Mutex<Vec<Download>>,
-    download_dir: PathBuf,
     next_id: AtomicU64,
     fps: AtomicI32,
 }
 
 impl Shared {
-    pub fn new(
-        size: (u32, u32),
-        screen: Screen,
-        fps: i32,
-        blocker: Arc<Blocker>,
-        download_dir: PathBuf,
-    ) -> Arc<Self> {
+    pub fn new(size: (u32, u32), screen: Screen, fps: i32, blocker: Arc<Blocker>) -> Arc<Self> {
         Arc::new(Self {
             size: Mutex::new(size),
             screen: Mutex::new(screen),
@@ -115,7 +152,6 @@ impl Shared {
             requests: Mutex::default(),
             blocker,
             downloads: Mutex::default(),
-            download_dir,
             next_id: AtomicU64::new(1),
             fps: AtomicI32::new(fps),
         })
@@ -831,7 +867,7 @@ wrap_download_handler! {
 
         fn on_before_download(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             download_item: Option<&mut DownloadItem>,
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
@@ -839,12 +875,25 @@ wrap_download_handler! {
             let (Some(item), Some(callback)) = (download_item, callback) else {
                 return 0;
             };
-            let suggested = suggested_name.map(ToString::to_string).unwrap_or_default();
+            let name = suggested_name.map(ToString::to_string).unwrap_or_default();
             let mut list = self.shared.downloads.lock().unwrap();
-            let path = downloads::free_path(&self.shared.download_dir, &suggested, &list);
-            list.push(Download::new(item.id(), path.clone()));
+            match list.iter_mut().find(|d| d.id == item.id()) {
+                Some(d) => d.path = name.as_str().into(),
+                None => list.push(Download::new(item.id(), name.as_str().into())),
+            }
             drop(list);
-            callback.cont(Some(&path.to_string_lossy().as_ref().into()), 0);
+            self.shared.request(Request::File(PendingFile {
+                id: item.id(),
+                url: CefString::from(&item.url()).to_string(),
+                referrer: browser
+                    .and_then(|b| b.main_frame())
+                    .map(|f| CefString::from(&f.url()).to_string())
+                    .unwrap_or_default(),
+                name,
+                total: item.total_bytes(),
+                shared: self.shared.clone(),
+                callback: Some(callback.clone()),
+            }));
             1
         }
 
@@ -856,9 +905,15 @@ wrap_download_handler! {
         ) {
             let Some(item) = download_item else { return };
             let mut list = self.shared.downloads.lock().unwrap();
-            // Avisos anteriores a `on_before_download` ainda não têm destino.
-            let Some(d) = list.iter_mut().find(|d| d.id == item.id()) else {
-                return;
+            let d = match list.iter().position(|d| d.id == item.id()) {
+                Some(at) => &mut list[at],
+                // O primeiro aviso vem antes de `on_before_download` e traz o
+                // controle, necessário para cancelar.
+                None if item.is_in_progress() == 1 => {
+                    list.push(Download::new(item.id(), PathBuf::new()));
+                    list.last_mut().unwrap()
+                }
+                None => return,
             };
             let notice = d.update(item, callback.cloned());
             drop(list);
@@ -1138,6 +1193,60 @@ pub fn switch_proxy(port: Option<u16>) -> Result<(), String> {
         post_delayed_task(ThreadId::UI, Some(&mut CloseConnections::new()), delay);
     }
     Ok(())
+}
+
+wrap_cookie_visitor! {
+    struct CookieReader {
+        tx: mpsc::Sender<String>,
+    }
+
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            _count: c_int,
+            _total: c_int,
+            _delete_cookie: Option<&mut c_int>,
+        ) -> c_int {
+            let Some(c) = cookie else { return 1 };
+            let domain = c.domain.to_string();
+            let expires = if c.has_expires == 1 {
+                c.expires.val / 1_000_000 - UNIX_TO_1601
+            } else {
+                0
+            };
+            let yes = |b: bool| if b { "TRUE" } else { "FALSE" }.to_owned();
+            let fields = [
+                format!("{}{domain}", if c.httponly == 1 { "#HttpOnly_" } else { "" }),
+                yes(domain.starts_with('.')),
+                c.path.to_string(),
+                yes(c.secure == 1),
+                expires.to_string(),
+                c.name.to_string(),
+                c.value.to_string(),
+            ];
+            if !fields.iter().any(|f| f.contains(char::is_control)) {
+                let _ = self.tx.send(fields.join("\t") + "\n");
+            }
+            1
+        }
+    }
+}
+
+/// Cookies que o site desta página receberia, no formato do Netscape.
+pub fn cookies_for(url: &str) -> String {
+    let (tx, rx) = mpsc::channel();
+    let mut visitor = CookieReader::new(tx);
+    if let Some(manager) = cookie_manager_get_global_manager(None) {
+        manager.visit_url_cookies(Some(&url.into()), 1, Some(&mut visitor));
+    }
+    drop(visitor);
+    let mut out = String::new();
+    // O canal fecha quando o Chromium solta o visitante.
+    while let Ok(line) = rx.recv_timeout(Duration::from_secs(3)) {
+        out.push_str(&line);
+    }
+    out
 }
 
 /// O Chromium conta o tempo desde 1601.

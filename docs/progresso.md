@@ -48,3 +48,6 @@
 - O resumo recomenda de 1 a 3 links, e as citações `[1]` são clicáveis.
 - VPN na tecla `v` (Cloudflare WARP): só para o navegador, sem conta, com a
   navegação bloqueada se o túnel cair.
+- Tecla `y`: baixa vídeos com o yt-dlp ou o Free Download Manager, com
+  recomendação, qualidade e pasta de destino. Limite conhecido: em 25/12/2026, o
+  YouTube recusou o yt-dlp sem login na rede de teste.

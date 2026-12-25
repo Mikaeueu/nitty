@@ -7,6 +7,7 @@ mod block;
 mod clipboard;
 mod downloads;
 mod engine;
+mod fdm;
 mod firefox;
 mod input;
 mod nss;
@@ -18,12 +19,14 @@ mod term;
 mod ui;
 mod url;
 mod vault;
+mod video;
 mod vpn;
 mod window;
 
 use ai::Settings;
 use app::App;
 use block::Blocker;
+use downloads::Prefs;
 use engine::{Engine, Shared};
 use input::Parser;
 use power::Power;
@@ -165,7 +168,7 @@ fn run(
     }
     let blocker = Blocker::new(store.ads_allowed()?);
     blocker.start(data.join("listas"));
-    let shared = Shared::new(size.page(), screen, power.fps(), blocker, download_dir()?);
+    let shared = Shared::new(size.page(), screen, power.fps(), blocker);
     shared.open(&url::to_url(target), false)?;
     let mut app = App::new(
         shared.clone(),
@@ -175,6 +178,7 @@ fn run(
         power,
         Settings::new(data.join("ia.json")),
         vpn,
+        Prefs::new(data.join("baixar.json"), download_dir()?),
     );
     let report = event_loop(&mut term, &mut app, seconds)?;
     app.window.set_fullscreen(false);
@@ -368,6 +372,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
         app.poll_power();
         app.poll_vpn();
         app.poll_search();
+        app.poll_files();
         app.poll_fullscreen()?;
         if let Some(secs) = seconds {
             if bench.is_none() && report.is_none() && started.elapsed() > WARMUP {

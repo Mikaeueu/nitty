@@ -3,11 +3,13 @@
 //! - campo de texto em foco ou modo `i`: letras vão para a página;
 //! - barra de endereço ou dicas abertas: letras vão para elas.
 
+mod fetch;
+
 use crate::{
     ai::{self, Config, PROVIDERS, Settings, Source},
     block, clipboard,
-    downloads::State,
-    engine::{self, Mouse, Request, Shared, Target},
+    downloads::{self, Control, Prefs, State},
+    engine::{self, Mouse, PendingFile, Request, Shared, Target},
     input::{ALT, CTRL, Event, KeyKind, SHIFT},
     power::Power,
     store::{Entry, Store, is_web},
@@ -18,10 +20,10 @@ use crate::{
     vpn::{self, Vpn},
     window::Window,
 };
-use cef::{ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, MouseEvent, Range};
+use cef::{ImplBrowser, ImplBrowserHost, MouseEvent, Range};
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     io,
     sync::{
         Arc, Mutex,
@@ -72,6 +74,10 @@ pub enum Kind {
     Account(Vec<Login>),
     /// Busca com resumo por IA.
     Ask,
+    /// Como baixar.
+    Download(Box<fetch::Menu>),
+    /// Pasta dos downloads; depois, volta ao menu.
+    Folder(Box<fetch::Target>),
     /// Aceitar os termos do WARP.
     VpnTerms,
     Provider,
@@ -100,6 +106,8 @@ impl Edit {
             Kind::Confirm(..) => " repita a senha mestra: ".into(),
             Kind::Account(_) => " qual conta? (setas e Enter) ".into(),
             Kind::Ask => " busca resumida: ".into(),
+            Kind::Download(menu) => menu.label(),
+            Kind::Folder(_) => " pasta dos downloads: ".into(),
             Kind::VpnTerms => " aceita os termos do WARP, na aba ao lado? digite sim: ".into(),
             Kind::Provider => " serviço de IA? (setas e Enter) ".into(),
             Kind::ServiceUrl(_) => " endereço da API (termina em /v1): ".into(),
@@ -234,6 +242,11 @@ pub struct App {
     /// Última ação do usuário na página. Sem uma recente, ela não copia nada.
     touched: Instant,
     show_downloads: bool,
+    prefs: Prefs,
+    /// Arquivos clicados, à espera da escolha.
+    files: VecDeque<PendingFile>,
+    /// Início da procura de vídeo em andamento.
+    probing: Option<Instant>,
     /// Já avisou que sair interrompe downloads.
     quit_warned: Option<Instant>,
     drawn: (String, String),
@@ -241,6 +254,7 @@ pub struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         shared: Arc<Shared>,
         size: Size,
@@ -249,6 +263,7 @@ impl App {
         power: Power,
         settings: Settings,
         vpn: Vpn,
+        prefs: Prefs,
     ) -> Self {
         Self {
             shared,
@@ -274,6 +289,9 @@ impl App {
             searching: None,
             touched: Instant::now(),
             show_downloads: false,
+            prefs,
+            files: VecDeque::new(),
+            probing: None,
             quit_warned: None,
             drawn: Default::default(),
             fps: (Instant::now(), 0, 0),
@@ -396,6 +414,8 @@ impl App {
             match request {
                 Request::OpenTab(url) => self.open_tab(&url, true),
                 Request::Notice(text) => self.notify(text),
+                Request::File(file) => self.files.push_back(file),
+                Request::Video { url, found, logged } => self.video_found(url, found, logged),
                 Request::VpnRegistered(result) => match result {
                     Ok(()) if self.vpn.state() == vpn::State::Off => self.connect_vpn(),
                     Ok(()) => {}
@@ -759,6 +779,16 @@ impl App {
                     self.search_for_summary(text.trim().to_owned());
                 }
             }
+            Kind::Download(menu) => {
+                if let Some(i) = edit.picked {
+                    self.menu_chosen(*menu, i);
+                }
+            }
+            Kind::Folder(target) => {
+                let picked = edit.picked.and_then(|i| edit.suggestions.get(i));
+                let folder = picked.map_or(text.as_str(), |e| e.title.as_str());
+                self.folder_chosen(*target, folder);
+            }
             Kind::VpnTerms => {
                 if text.trim().to_lowercase() != "sim" {
                     self.notify("VPN não configurada");
@@ -870,8 +900,14 @@ impl App {
 
     fn cancel_download(&self, index: usize) {
         let control = {
-            let list = self.shared.downloads.lock().unwrap();
-            list.iter().rev().nth(index).and_then(|d| d.control.clone())
+            let mut list = self.shared.downloads.lock().unwrap();
+            list.iter_mut().rev().nth(index).and_then(|d| {
+                let control = d.control.clone();
+                if matches!(control, Some(Control::Process(_))) {
+                    d.state = State::Canceled;
+                }
+                control
+            })
         };
         if let Some(control) = control {
             control.cancel();
@@ -1175,6 +1211,7 @@ impl App {
             "P" => self.save_login(),
             "a" => self.toggle_ads(),
             "v" => self.toggle_vpn(),
+            "y" => self.find_video(),
             "D" => self.show_downloads = true,
             "e" => {
                 let mode = self.power.cycle();
@@ -1305,6 +1342,20 @@ impl App {
                 })
                 .collect();
             edit.picked = (!edit.suggestions.is_empty()).then_some(0);
+            return;
+        }
+        if let Some(edit) = &mut self.edit
+            && matches!(edit.kind, Kind::Folder(_))
+        {
+            edit.picked = None;
+            edit.suggestions = downloads::folders(&edit.value(), SUGGESTIONS)
+                .into_iter()
+                .map(|title| Entry {
+                    title,
+                    url: String::new(),
+                    bookmark: false,
+                })
+                .collect();
             return;
         }
         if let Some(edit) = &mut self.edit
