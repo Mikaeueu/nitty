@@ -22,7 +22,7 @@ use std::{
         atomic::{AtomicI32, AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default, Clone, PartialEq)]
@@ -62,6 +62,7 @@ pub enum Request {
     /// Quais campos foram preenchidos: (usuário, senha).
     LoginFilled(Option<(bool, bool)>),
     Notice(String),
+    VpnRegistered(Result<(), String>),
     /// A página copiou um texto.
     Copied {
         tab: u64,
@@ -1029,6 +1030,114 @@ wrap_set_cookie_callback! {
             let _ = self.tx.send(success == 1);
         }
     }
+}
+
+/// Endereços da rede de casa continuam fora da VPN.
+const LOCAL_NETWORKS: &str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+
+wrap_task! {
+    struct SetProxy {
+        port: Option<u16>,
+        tx: mpsc::Sender<Result<bool, String>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let _ = self.tx.send(apply_proxy(self.port));
+        }
+    }
+}
+
+wrap_task! {
+    struct CloseConnections;
+
+    impl Task {
+        fn execute(&self) {
+            if let Some(context) = request_context_get_global_context() {
+                // Sem um retorno de chamada, o CEF derruba o programa.
+                let (tx, _) = mpsc::channel();
+                context.close_all_connections(Some(&mut Done::new(tx)));
+            }
+        }
+    }
+}
+
+/// `false` enquanto o perfil ainda carrega, logo depois de iniciar.
+fn apply_proxy(port: Option<u16>) -> Result<bool, String> {
+    const PROXY: &str = "proxy";
+    let ready = |m: &PreferenceManager| m.has_preference(Some(&PROXY.into())) == 1;
+    // O das páginas e o do próprio Chromium, que baixa atualizações.
+    let (Some(pages), Some(own)) = (
+        request_context_get_global_context()
+            .map(|c| PreferenceManager::from(&c))
+            .filter(ready),
+        preference_manager_get_global().filter(ready),
+    ) else {
+        return Ok(false);
+    };
+    let proxy = port.map(|port| {
+        serde_json::json!({
+            "mode": "fixed_servers",
+            "server": format!("socks5://127.0.0.1:{port}"),
+            "bypass_list": LOCAL_NETWORKS,
+        })
+    });
+    // O WebRTC usa UDP, que não passa pelo proxy e mostraria o IP real.
+    let webrtc = port.map(|_| "disable_non_proxied_udp".into());
+    set_preference(&pages, "webrtc.ip_handling_policy", webrtc)?;
+    set_preference(&own, PROXY, proxy.clone())?;
+    set_preference(&pages, PROXY, proxy)?;
+    Ok(true)
+}
+
+/// Sem valor, volta ao padrão.
+fn set_preference(
+    manager: &PreferenceManager,
+    name: &str,
+    value: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let mut value = value.and_then(|v| {
+        let json = v.to_string();
+        cef::parse_json(Some(&json.as_str().into()), JsonParserOptions::default())
+    });
+    // Vazio viraria um ponteiro nulo, que o CEF recusa em silêncio.
+    let mut error = CefString::from(" ");
+    if manager.set_preference(Some(&name.into()), value.as_mut(), Some(&mut error)) == 1 {
+        Ok(())
+    } else {
+        Err(format!("{name}: {error}"))
+    }
+}
+
+/// Passa a navegar pelo proxy desta porta, ou direto.
+pub fn set_proxy(port: Option<u16>) -> Result<(), String> {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (tx, rx) = mpsc::channel();
+        post_task(ThreadId::UI, Some(&mut SetProxy::new(port, tx)));
+        let done = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "o motor não respondeu")??;
+        if done {
+            break;
+        }
+        if Instant::now() > limit {
+            return Err("o perfil do motor não carregou".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// Troca o caminho durante o uso: encerra também as conexões já abertas.
+pub fn switch_proxy(port: Option<u16>) -> Result<(), String> {
+    set_proxy(port)?;
+    // A troca leva um instante para chegar ao processo de rede: a segunda vez
+    // fecha o que tiver sido aberto nesse meio-tempo.
+    for delay in [0, 300] {
+        post_delayed_task(ThreadId::UI, Some(&mut CloseConnections::new()), delay);
+    }
+    Ok(())
 }
 
 /// O Chromium conta o tempo desde 1601.

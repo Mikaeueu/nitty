@@ -46,3 +46,5 @@
   versões antigas é apagado ao abrir.
 - `Ctrl+B` favorita o endereço ao digitar. `F11` e `⛶`: tela cheia.
 - O resumo recomenda de 1 a 3 links, e as citações `[1]` são clicáveis.
+- VPN na tecla `v` (Cloudflare WARP): só para o navegador, sem conta, com a
+  navegação bloqueada se o túnel cair.

@@ -15,6 +15,7 @@ use crate::{
     ui,
     url::{HOME, encode, search_query, to_url},
     vault::{Login, Vault, secure_origin},
+    vpn::{self, Vpn},
     window::Window,
 };
 use cef::{ImplBrowser, ImplBrowserHost, ImplDownloadItemCallback, MouseEvent, Range};
@@ -71,6 +72,8 @@ pub enum Kind {
     Account(Vec<Login>),
     /// Busca com resumo por IA.
     Ask,
+    /// Aceitar os termos do WARP.
+    VpnTerms,
     Provider,
     ServiceUrl(Box<Config>),
     Key(Box<Config>),
@@ -97,6 +100,7 @@ impl Edit {
             Kind::Confirm(..) => " repita a senha mestra: ".into(),
             Kind::Account(_) => " qual conta? (setas e Enter) ".into(),
             Kind::Ask => " busca resumida: ".into(),
+            Kind::VpnTerms => " aceita os termos do WARP, na aba ao lado? digite sim: ".into(),
             Kind::Provider => " serviço de IA? (setas e Enter) ".into(),
             Kind::ServiceUrl(_) => " endereço da API (termina em /v1): ".into(),
             Kind::Key(c) if c.key.is_empty() => format!(" cole a chave de {}: ", c.provider.name),
@@ -220,6 +224,7 @@ pub struct App {
     vault: Vault,
     power: Power,
     settings: Settings,
+    vpn: Vpn,
     pub window: Window,
     /// Barra escondida a pedido do usuário.
     immersive: bool,
@@ -243,6 +248,7 @@ impl App {
         vault: Vault,
         power: Power,
         settings: Settings,
+        vpn: Vpn,
     ) -> Self {
         Self {
             shared,
@@ -261,6 +267,7 @@ impl App {
             vault,
             power,
             settings,
+            vpn,
             window: Window::default(),
             immersive: false,
             summary: None,
@@ -330,12 +337,70 @@ impl App {
         }
     }
 
+    /// `v`: liga ou desliga a VPN.
+    fn toggle_vpn(&mut self) {
+        if self.vpn.state() != vpn::State::Off {
+            match engine::switch_proxy(None) {
+                Ok(()) => {
+                    self.vpn.disconnect();
+                    self.notify("VPN desligada: os sites voltam a ver seu IP");
+                }
+                Err(e) => self.notify(format!("a VPN continua ligada: {e}")),
+            }
+        } else if let Some(missing) = self.vpn.missing() {
+            self.notify(missing);
+        } else if self.vpn.is_registered() {
+            self.connect_vpn();
+        } else {
+            self.open_tab(vpn::TERMS, true);
+            self.edit = Some(Edit {
+                kind: Kind::VpnTerms,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn connect_vpn(&mut self) {
+        let ready = self.vpn.reserve().map_err(|e| e.to_string());
+        match ready.and_then(|port| engine::switch_proxy(Some(port))) {
+            Ok(()) => {
+                self.vpn.connect();
+                self.notify("ligando a VPN...");
+            }
+            Err(e) => {
+                self.vpn.disconnect();
+                self.notify(format!("a VPN não ligou: {e}"));
+            }
+        }
+    }
+
+    pub fn poll_vpn(&mut self) {
+        match self.vpn.poll() {
+            Some(vpn::State::On) => {
+                self.notify("VPN ligada: os sites veem um IP da Cloudflare");
+                // Páginas que tentaram abrir antes de o túnel ficar pronto.
+                if self.shared.page().error.is_some() {
+                    self.browser(|b| b.reload());
+                }
+            }
+            Some(vpn::State::Down) => {
+                self.notify("VPN sem conexão: navegação bloqueada (v desliga a VPN)");
+            }
+            _ => {}
+        }
+    }
+
     pub fn requests(&mut self) {
         let requests = std::mem::take(&mut *self.shared.requests.lock().unwrap());
         for request in requests {
             match request {
                 Request::OpenTab(url) => self.open_tab(&url, true),
                 Request::Notice(text) => self.notify(text),
+                Request::VpnRegistered(result) => match result {
+                    Ok(()) if self.vpn.state() == vpn::State::Off => self.connect_vpn(),
+                    Ok(()) => {}
+                    Err(e) => self.notify(format!("VPN: {e}")),
+                },
                 Request::Copied { tab, text } => {
                     if tab == self.shared.active() && self.touched.elapsed() < COPY_WINDOW {
                         let shared = self.shared.clone();
@@ -693,6 +758,17 @@ impl App {
                     self.go(&url, false);
                     self.search_for_summary(text.trim().to_owned());
                 }
+            }
+            Kind::VpnTerms => {
+                if text.trim().to_lowercase() != "sim" {
+                    self.notify("VPN não configurada");
+                    return;
+                }
+                self.notify("registrando este navegador no WARP...");
+                let (shared, register) = (self.shared.clone(), self.vpn.register());
+                std::thread::spawn(move || {
+                    shared.request(Request::VpnRegistered(register()));
+                });
             }
             Kind::Provider => {
                 if let Some(i) = edit.picked {
@@ -1098,6 +1174,7 @@ impl App {
             "p" => self.with_vault(After::Fill),
             "P" => self.save_login(),
             "a" => self.toggle_ads(),
+            "v" => self.toggle_vpn(),
             "D" => self.show_downloads = true,
             "e" => {
                 let mode = self.power.cycle();
@@ -1388,6 +1465,7 @@ impl App {
             download: download.as_deref(),
             downloads: panel.as_deref(),
             eco: self.power.is_eco(),
+            vpn: self.vpn.state(),
             ads_allowed: self.shared.blocker.is_allowed(&page.url),
         };
         let bars = ui::bars(&view);

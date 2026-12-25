@@ -18,6 +18,7 @@ mod term;
 mod ui;
 mod url;
 mod vault;
+mod vpn;
 mod window;
 
 use ai::Settings;
@@ -38,6 +39,7 @@ use std::{
 use store::Store;
 use term::{Term, WAKE_CLOSED, WAKE_REDRAW};
 use vault::Vault;
+use vpn::Vpn;
 use zeroize::Zeroizing;
 
 const HELP: &str = "\
@@ -153,6 +155,14 @@ fn run(
     let power = Power::new(supplies, fps);
     let size = term.size()?;
     let screen = Screen::new(term.writer()?, seconds.is_some());
+    // Antes de qualquer conexão. Sem conseguir proteger, não abre.
+    let mut vpn = Vpn::new(data.join("vpn"));
+    if vpn.was_on() {
+        engine::set_proxy(Some(vpn.reserve()?))?;
+        vpn.connect();
+    } else {
+        engine::set_proxy(None)?;
+    }
     let blocker = Blocker::new(store.ads_allowed()?);
     blocker.start(data.join("listas"));
     let shared = Shared::new(size.page(), screen, power.fps(), blocker, download_dir()?);
@@ -164,6 +174,7 @@ fn run(
         Vault::new(data.join("cofre")),
         power,
         Settings::new(data.join("ia.json")),
+        vpn,
     );
     let report = event_loop(&mut term, &mut app, seconds)?;
     app.window.set_fullscreen(false);
@@ -355,6 +366,7 @@ fn event_loop(term: &mut Term, app: &mut App, seconds: Option<u64>) -> io::Resul
         }
         app.requests();
         app.poll_power();
+        app.poll_vpn();
         app.poll_search();
         app.poll_fullscreen()?;
         if let Some(secs) = seconds {

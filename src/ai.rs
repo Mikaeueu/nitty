@@ -2,7 +2,7 @@
 //!
 //! Quase todos falam o formato da OpenAI; a Anthropic tem o seu.
 
-use crate::block;
+use crate::{block, vpn};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -263,6 +263,9 @@ impl Config {
         if let Some(body) = body {
             config.push_str(&option("header", "Content-Type: application/json"));
             config.push_str(&option("data-raw", &body.to_string()));
+        }
+        if let Some(proxy) = vpn::curl_proxy().filter(|_| !is_local(&self.url)) {
+            config.push_str(&option("proxy", &proxy));
         }
         let protocols = if is_local(&self.url) {
             "=http,https"

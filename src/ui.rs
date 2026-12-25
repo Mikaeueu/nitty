@@ -6,6 +6,7 @@ use crate::{
     block,
     engine::Page,
     term::Size,
+    vpn,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -41,6 +42,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("D", "downloads"),
     ("e", "energia: automático, economia ou desempenho"),
     ("a", "ligar ou desligar o bloqueio de anúncios no site"),
+    ("v", "ligar ou desligar a VPN"),
     ("F11", "tela cheia, sem a barra (ou o botão ⛶)"),
     ("i", "enviar todas as teclas à página (Esc sai)"),
     ("Esc", "sair do campo de texto"),
@@ -69,6 +71,7 @@ pub struct View<'a> {
     pub ads_allowed: bool,
     /// Ritmo reduzido para poupar bateria.
     pub eco: bool,
+    pub vpn: vpn::State,
 }
 
 /// Colunas ocupadas por cada aba: (id, início, fim).
@@ -125,7 +128,12 @@ pub fn bars(v: &View) -> String {
             _ => "●",
         };
         let text = v.notice.or(v.page.error.as_deref()).unwrap_or(&v.page.url);
-        let mut right = String::new();
+        let mut right = String::from(match v.vpn {
+            vpn::State::Off => "",
+            vpn::State::Connecting => "VPN...  ",
+            vpn::State::On => "VPN  ",
+            vpn::State::Down => "VPN caiu  ",
+        });
         if let Some(download) = v.download.filter(|_| v.notice.is_none()) {
             right.push_str(&format!("{download}  "));
         }

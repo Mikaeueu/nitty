@@ -34,3 +34,17 @@ Na tomada, perfil `power-saver`, 8 s por rodada, com outro Nitty aberto:
 
 A 30 FPS a CPU cai mais da metade. Acima de 60, os atrasos ficam irregulares.
 O consumo em watts ainda não foi medido.
+
+## VPN (WARP)
+
+Reconexões seguidas, com limite de 4,5 s cada:
+
+| Porta de saída | Conectou | Tempo usual |
+|---|---|---|
+| fixa por registro | 15 de 15 | 0,2 s |
+| sorteada | 6 de 12 | 0,3 s |
+
+Velocidade na mesma rede, duas medições cada: 8 e 196 Mbit/s sem VPN; 271 e
+288 Mbit/s com. A rede varia demais para dizer que a VPN acelera; ela só não
+foi o limite. Pelo registro de rede do Chromium, nenhum nome foi resolvido e
+nenhuma conexão externa saiu fora do túnel.

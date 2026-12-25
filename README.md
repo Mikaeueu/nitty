@@ -14,6 +14,7 @@ Feito em Rust para um Acer Nitro V15 (Nitro + TTY = Nitty), com o Chromium (CEF)
 - kitty (sem tmux)
 - Rust estável, SQLite 3 (com arquivos de desenvolvimento) e curl
 - Arch Linux, para vídeos H.264 (ver abaixo)
+- Opcional, para a VPN: `wireproxy` e `wgcf` (no Arch: `sudo pacman -S wireproxy wgcf`)
 - Cerca de 1 GB livre
 - Para japonês, chinês e coreano, uma fonte com esses caracteres
   (no Arch: `sudo pacman -S noto-fonts-cjk`); sem ela aparecem quadradinhos
@@ -58,6 +59,7 @@ nitty --help             # opções
 | `D` | downloads |
 | `e` | energia: automático, economia ou desempenho |
 | `a` | ligar ou desligar o bloqueio de anúncios no site |
+| `v` | ligar ou desligar a VPN |
 | `p` / `P` | preencher login / salvar o login digitado |
 | `i` | enviar todas as teclas à página |
 | `?` | lista completa |
@@ -71,7 +73,19 @@ Mouse, rolagem e colar também funcionam.
 - Ao fechar, apaga o cache, os ícones e o histórico interno do Chromium.
 - Cookies e dados dos sites **ficam**, para manter você conectado às contas; eles
   revelam sites em que você esteve.
-- Seu provedor de internet e os sites continuam vendo os acessos.
+- Sem a VPN, seu provedor de internet vê os sites que você acessa, e eles veem seu IP.
+
+## VPN
+
+`v` liga e desliga o [Cloudflare WARP](https://developers.cloudflare.com/warp-client/),
+sem conta nem senha. Na primeira vez, o Nitty mostra os termos da Cloudflare e
+pede que você aceite. A escolha é lembrada ao reabrir.
+
+- Os sites veem um IP da Cloudflare **do seu país**: ela não finge outro lugar.
+- Vale só para o Nitty, incluindo o resumo por IA e o WebRTC.
+- Se a conexão cair, a navegação para, em vez de seguir pelo seu IP real.
+- Seu provedor deixa de ver os sites; a Cloudflare passa a poder vê-los.
+- `wgcf` não é um programa oficial da Cloudflare, que pode deixar de aceitá-lo.
 
 ## Busca resumida por IA
 

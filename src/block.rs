@@ -1,5 +1,6 @@
 //! Bloqueio de anúncios e rastreadores com as listas do EasyList.
 
+use crate::vpn;
 use adblock::{Engine, FilterSet, lists::ParseOptions, request::Request};
 use std::{
     collections::HashSet,
@@ -175,6 +176,7 @@ fn download(url: &str, path: &Path) -> io::Result<()> {
     let status = Command::new("curl")
         .args(["-fsSL", "--proto", "=https", "--max-time", "60", "-o"])
         .arg(&tmp)
+        .args(vpn::curl_proxy().map(|p| format!("--proxy={p}")))
         .arg(url)
         .stdin(Stdio::null())
         .status()?;

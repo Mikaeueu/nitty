@@ -131,3 +131,19 @@ sessão baixa tudo de novo.
 `F11` e o botão `⛶` escondem a barra; vídeos em tela cheia fazem o mesmo. No
 Hyprland, a janela do kitty também ocupa a tela toda e volta ao normal ao sair.
 Ao digitar um endereço, a linha aparece sobre a página.
+
+## VPN
+
+`vpn.rs` roda o `wireproxy` (WireGuard sem administrador) como proxy SOCKS5 em
+`127.0.0.1`, com um registro WARP feito pelo `wgcf`. Cuidados:
+
+- O proxy é configurado **antes** de o túnel existir e continua configurado se
+  ele cair: sem túnel, as conexões falham em vez de sair direto.
+- Há duas configurações de rede no Chromium, a das páginas e a dele próprio
+  (atualizações); as duas recebem o proxy.
+- WebRTC usa UDP, que o proxy não leva: fica restrito com
+  `disable_non_proxied_udp`.
+- O curl (IA e listas de anúncios) usa `socks5h`, que resolve nomes no túnel.
+- A saída do `wireproxy` é descartada, pois lista os sites acessados.
+- Endereços da rede local ficam fora do túnel.
+- Chaves em `~/.local/share/nitty/vpn`, só para o usuário.
